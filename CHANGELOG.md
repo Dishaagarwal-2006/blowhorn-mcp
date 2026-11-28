@@ -5,23 +5,31 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
-- The launcher serves MCP through the app bundle's own `blowhorn mcp-server`
-  when the bundle's `blowhorn` can (it is asked once with `mcp-server
-  --check-coverage`), instead of the bundle's Python engine. An older app
-  whose `blowhorn` has no `mcp-server` still falls back to its Python engine,
-  and `~/.local/bin/blowhorn-mcp` and a recorded engine keep their place
-  ahead of the bundle.
+## 1.2.0
 
-- Cursor plugin is marketplace-ready: the official 512 logo, a maintainer author with email, and the README, skill, `llms-install.md` and listing text name all six hosted tools.
-- Replace `assets/blowhorn-logo-400.png` with the official 512x512 connector icon at `assets/blowhorn-logo-512.png`, downloaded from https://blowhorn.ai/assets/brand/logo/blowhorn-app-icon-square-512.png.
-- `hosted/`: `GET` and `HEAD /.well-known/openai-apps-challenge` return the
-  `OPENAI_APPS_CHALLENGE` Worker secret as `text/plain` (OpenAI apps domain
-  verification). The secret is set with `npx wrangler secret put` from
-  `hosted/` and is not a wrangler var. Unset or blank, the path is a `404`.
-- Clients connect to the hosted server at `https://mcp.blowhorn.ai/mcp` and
-  sign in with OAuth. The README, `llms-install.md`, the Blowhorn skill and
-  the generated client configs no longer tell anyone to start a local server.
-  `server.json` lists that remote and no longer publishes a stdio package.
+- Launcher: serves MCP through the app bundle's own Rust `blowhorn mcp-server`
+  when that binary can serve (checked once with `mcp-server --check-coverage`,
+  capped at 15 s). An older app falls back to its Python engine.
+  `~/.local/bin/blowhorn-mcp` and a recorded engine still win over the bundle (#83).
+- Hosted gateway: a staging environment with its own issuer per resource and a
+  known-pairs allowlist (#68).
+- Hosted gateway: Cloud's organization-required 409 becomes a `tools/call` tool
+  error that names `organizationId`; bodies are read under a deadline (#73).
+- Hosted gateway: gateway error codes are held to `blowhorn-mcp-NNNN` with a
+  matching `numericCode`, and the vendored `ErrorDefinition` follows
+  desktop-v2.18.0 (#77, #78).
+- Hosted gateway: advertises Cloud as the OAuth issuer and
+  serves the OpenAI apps domain challenge from a Worker secret (#54).
+- Hosted CI: longer wait for staging DNS in the smoke (#72), a steadier
+  org-required test (#75), deploy on every release and on affecting desktop
+  releases (#76), and a warning instead of a failure when a desktop release
+  removes a vendored file (#82).
+- Cursor and Grok Bot plugin: marketplace-ready, with the official 512 logo, a
+  maintainer author, and listing text that names all six hosted tools (#65, #61).
+- Docs: clients connect to `https://mcp.blowhorn.ai/mcp` with OAuth, including
+  Arcade; no page tells anyone to start a local server (#51, #53, #60).
+  `server.json` lists that remote.
+- Dependencies: wrangler 4.168.0, @cfworker/json-schema 4.1.6.
 
 ## 1.1.0
 
