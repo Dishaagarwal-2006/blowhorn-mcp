@@ -130,16 +130,25 @@ jobs:
           node -e '
             const s = require("./server.json");
             const v = process.env.VERSION;
-            const p = s.packages && s.packages[0] && s.packages[0].version;
-            if (s.version !== v || p !== v) {
-              console.log("::error::server.json says version " + s.version + " and packages[0].version " + p + ", not " + v);
+            if (s.version !== v) {
+              console.log("::error::server.json says version " + s.version + ", not " + v);
               process.exit(1);
+            }
+            if (s.packages !== undefined && !Array.isArray(s.packages)) {
+              console.log("::error::server.json packages must be an array when present");
+              process.exit(1);
+            }
+            for (const [i, pkg] of (s.packages || []).entries()) {
+              if (pkg.version !== v) {
+                console.log("::error::server.json packages[" + i + "].version says " + pkg.version + ", not " + v);
+                process.exit(1);
+              }
             }
           '
 
-      # The registry looks the package up on npm, and a version just published
-      # can take a moment to be served (the first run got a 400 "version not
-      # found" one second after npm publish). Poll every 15 seconds for up to
+      # When server.json lists the npm package, the registry looks it up on
+      # npm, and a version just published can take a moment to be served (the
+      # first run got a 400 "version not found" one second after npm publish). Poll every 15 seconds for up to
       # 10 minutes until npm answers 200.
       - name: Wait for npm to serve v${{ env.VERSION }}
         run: |
@@ -155,8 +164,8 @@ jobs:
           exit 1
 
       # The registry accepts the io.github.blowhorn-ai/* namespace from this
-      # org's OIDC token and checks npm's mcpName, which is why this runs
-      # after npm publish. Run from the repo root, which holds server.json.
+      # org's OIDC token. When server.json lists the npm package it also checks
+      # npm's mcpName, which is why this runs after npm publish. Run from the repo root, which holds server.json.
       - name: Publish to the MCP Registry
         run: |
           "$RUNNER_TEMP/mcp-publisher/mcp-publisher" login github-oidc
