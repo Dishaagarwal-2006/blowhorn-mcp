@@ -14,10 +14,14 @@ launcher's, which every listing file follows.
 - Release: `publish.yml` runs signed-in hosted smoke against production and
   staging after deploy, using repo secrets `BLOWHORN_MCP_TEST_PASSWORD` and
   `BLOWHORN_MCP_TEST_EMAIL` (sourced from the Secrets spreadsheet, never
-  printed). A missing password or a red smoke fails the release. A manual
-  `hosted-smoke.yml` workflow can run the same gate anytime.
-  `make cut-release` waits for that workflow; local `make hosted-smoke-login`
-  is optional. Procedure: `.agents/skills/cut-release/SKILL.md`.
+  printed). Production signed-in initialize and tools/list stay a hard gate.
+  When the test account is pinned to production Cloud, staging's signed-in
+  step is a named skip (`staging test account not provisioned`) and does not
+  fail the release; every other staging check stays a hard gate. A missing
+  password or a red smoke fails the release. A manual `hosted-smoke.yml`
+  workflow can run the same gate anytime. `make cut-release` waits for that
+  workflow; local `make hosted-smoke-login` is optional. Procedure:
+  `.agents/skills/cut-release/SKILL.md`.
 
 ## 1.2.0
 

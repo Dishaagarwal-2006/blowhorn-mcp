@@ -707,7 +707,10 @@ account is pinned to production Cloud: when the `authorization_endpoint` is
 neither on `https://cloud.blowhorn.ai` nor on a loopback `http` origin (the
 mock tests), `user-token` is skipped and the password is never sent, so
 staging and other bases are checked with `SMOKE_HOSTED_TOKEN` or
-`BLOWHORN_MCP_TOKEN` instead.
+`BLOWHORN_MCP_TOKEN` instead. `make hosted-smoke-login` keeps production
+signed-in initialize and tools/list as a hard gate. On staging, that skip
+is reported as `staging test account not provisioned` and does not fail
+the release; every other staging check stays a hard gate.
 
 Steps that need a person are skipped, never passed, and the run still exits
 0 if everything else passed:

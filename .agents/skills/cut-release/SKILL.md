@@ -42,10 +42,14 @@ starts `.github/workflows/publish.yml`, and waits for it. The workflow:
    `https://mcp-staging.blowhorn.ai` with the test account's headless
    sign-in (`test+mcp@blowhorn.ai`). The password and email come from repo
    secrets `BLOWHORN_MCP_TEST_PASSWORD` and `BLOWHORN_MCP_TEST_EMAIL`,
-   sourced from the Secrets spreadsheet and never printed. A missing
-   password or a red smoke means the release is failed and must be fixed;
-   do not recut the published version. Audience and token validation are
-   unchanged.
+   sourced from the Secrets spreadsheet and never printed. Production
+   signed-in initialize and tools/list are a hard gate. On staging, when
+   the test account is pinned to production Cloud, that signed-in step is
+   a named skip (`staging test account not provisioned`) and does not
+   fail the release; every other staging check stays a hard gate. A
+   missing password or a red smoke means the release is failed and must
+   be fixed; do not recut the published version. Audience and token
+   validation are unchanged.
 
 The same smoke can be run anytime with the `hosted-smoke.yml`
 workflow_dispatch (default: both origins). Local `make hosted-smoke-login`

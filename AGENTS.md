@@ -66,7 +66,10 @@ Notes for coding agents working in this repo.
   bump PR merges. `publish.yml` publishes npm and the MCP Registry, deploys
   the hosted gateway to production and staging, verifies Cloud's version,
   and runs signed-in hosted smoke (test account repo secrets, never
-  printed). Local `make hosted-smoke-login` is optional. Never cut a desktop
+  printed). Production signed-in is a hard gate; staging signed-in is a
+  named skip (`staging test account not provisioned`) while the test
+  account is pinned to production Cloud. Local `make hosted-smoke-login`
+  is optional. Never cut a desktop
   DMG from this repository, and never trigger a Cloud or schemas release
   from here.
 - **Tests** run behavior (execute scripts and the launcher, parse output);
