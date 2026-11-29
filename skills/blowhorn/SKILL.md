@@ -1,6 +1,6 @@
 ---
 name: blowhorn
-description: Use when the user wants to see Blowhorn connections, events, content or schedules through the hosted MCP server at https://mcp.blowhorn.ai/mcp. Covers signing in with OAuth and reading only.
+description: Use when the user wants to see Blowhorn connections, events, content or schedules through the hosted MCP server at https://mcp.blowhorn.ai/mcp. Covers signing in with OAuth, reading, and queueing content for human approval.
 ---
 
 # Blowhorn
@@ -32,8 +32,8 @@ The hosted server exposes seven read tools and two approval-gated write tools:
    sign-in to the user.
 3. **Writes only queue for approval.** `insertContentItem` and
    `updateContentItem` queue content for human approval and never approve or
-   publish it; `updateContentItem` requires `expectedFingerprint`. The hosted
-   server cannot approve, schedule or publish. Tell the user that, and stop.
+   publish it; `updateContentItem` requires `expectedFingerprint`. If asked to
+   approve, schedule or publish, tell the user the server cannot, and stop.
 
 ## If the Blowhorn tools are missing
 
