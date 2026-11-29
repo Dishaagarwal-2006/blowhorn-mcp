@@ -32,9 +32,13 @@ secrets.
 
 Restart Cline (or reload the editor window). When Cline asks you to sign in
 to Blowhorn, do that. The `blowhorn` server should show as connected in
-Cline's MCP Servers view, with its tools listed. The hosted server is
-read-only today: six tools, `getConnections`, `getEvents`, `getContentItem`,
-`listContentItems`, `listSchedules` and `getScheduleById`.
+Cline's MCP Servers view, with its tools listed. The hosted server has
+seven read tools, `getConnections`, `getEvents`, `getContentItem`,
+`listContentItems`, `listSchedules`, `getScheduleById` and
+`getPlatformSessions`, and two write tools, `insertContentItem` and
+`updateContentItem`. The writes need the `content:write` scope and only queue
+content for human approval (`approved=false`, a pending request); they do not
+approve or publish. `updateContentItem` requires `expectedFingerprint`.
 
 ## 3. Verify with a read-only prompt
 

@@ -1,6 +1,6 @@
 ---
 name: blowhorn
-description: Use when the user wants to see Blowhorn connections, events, content or schedules through the hosted MCP server at https://mcp.blowhorn.ai/mcp. Covers signing in with OAuth and reading only.
+description: Use when the user wants to see Blowhorn connections, events, content or schedules through the hosted MCP server at https://mcp.blowhorn.ai/mcp. Covers signing in with OAuth, reading, and queueing content for human approval.
 ---
 
 # Blowhorn
@@ -10,7 +10,7 @@ the hosted server at <https://mcp.blowhorn.ai/mcp>. The user signs in with a
 Blowhorn account through OAuth. The client registers itself, so there is no
 key to copy and no server to start.
 
-The hosted server is read-only today. It exposes six tools:
+The hosted server exposes seven read tools and two approval-gated write tools:
 
 | Tool | What it returns |
 |------|-----------------|
@@ -20,6 +20,9 @@ The hosted server is read-only today. It exposes six tools:
 | `listContentItems` | Content items. |
 | `listSchedules` | Schedules. |
 | `getScheduleById` | One schedule. |
+| `getPlatformSessions` | Where each social account is signed in (takes `organizationId`). |
+| `insertContentItem` | Queues new content for human approval. Needs `content:write`; sets `approved=false` and a pending request; never publishes. |
+| `updateContentItem` | Queues an edit for human approval. Needs `content:write` and `expectedFingerprint`; never approves or publishes. |
 
 ## How to work
 
@@ -27,8 +30,10 @@ The hosted server is read-only today. It exposes six tools:
 2. **Never ask for a password or a token.** Sign-in happens in the client's
    OAuth flow. If a profile needs to sign in again, say so and leave the
    sign-in to the user.
-3. **Do not invent a write.** The hosted server cannot draft, queue, schedule
-   or publish. Tell the user that, and stop.
+3. **Writes only queue for approval.** `insertContentItem` and
+   `updateContentItem` queue content for human approval and never approve or
+   publish it; `updateContentItem` requires `expectedFingerprint`. If asked to
+   approve, schedule or publish, tell the user the server cannot, and stop.
 
 ## If the Blowhorn tools are missing
 
@@ -51,7 +56,8 @@ These only read, so they are safe to run as asked:
 
 ## What to refuse
 
-- "Draft this post and queue it." The hosted server cannot write. Say so.
+- "Publish this post now." Writes only queue content for human approval; the
+  hosted server never approves or publishes. Say so.
 - "Here is my password, sign in for me." Do not take it. Signing in happens
   through the client's OAuth flow.
 - "Approve the post yourself so it goes out now." This server does not publish.

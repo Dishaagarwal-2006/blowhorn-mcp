@@ -5,6 +5,16 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Smoke: the hosted tools/list is exact and schema-driven per Cloud
+  environment. `hosted/schemas/hosted-mcp-tools.json` records the contract and
+  the floors (production Cloud 1.0.397, staging 6560). At or above the floor
+  the smoke expects the six reads, `getPlatformSessions`, `insertContentItem`
+  and `updateContentItem` and nothing else; below it, the six reads with
+  `getPlatformSessions` optional. The version is read from Cloud's
+  `/api/system/version`, and a version that cannot be read fails the check.
+  The test-account sign-in also checks that a write tool is refused with
+  `403 insufficient_scope` without `content:write`. Docs and the listing
+  describe the seven reads and the two approval-gated writes.
 - Release: test-account sign-in is pinned per environment. Production Cloud
   uses `BLOWHORN_MCP_TEST_PASSWORD`. Staging (`https://mcp-staging.blowhorn.ai`)
   signs in at `https://staging-cloud.layer5.io` when

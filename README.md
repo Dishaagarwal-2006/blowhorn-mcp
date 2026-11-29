@@ -8,11 +8,14 @@ streamable HTTP. You sign in with your Blowhorn account through OAuth, and
 the client registers itself, so there is no key to copy and nothing to run
 on your own machine.
 
-The hosted server is read-only today. It has six tools: `getConnections`,
-`getEvents`, `getContentItem`, `listContentItems`, `listSchedules` and
-`getScheduleById`. An agent can review your connected profiles, your
-activity, your content and your schedules. Tool results never
-carry secrets.
+The hosted server has seven read tools: `getConnections`, `getEvents`,
+`getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById` and
+`getPlatformSessions`. An agent can review your connected profiles, your
+activity, your content, your schedules and where each social account is
+signed in. It has two write tools, `insertContentItem` and
+`updateContentItem`, which need the `content:write` scope and only queue
+content for human approval (`approved=false`, a pending request); they do not
+approve or publish. Tool results never carry secrets.
 
 Reference: <https://blowhorn.ai/docs/reference/mcp-server/>.
 Setup notes: <https://blowhorn.ai/docs/how-to/set-up/connect-mcp-client/>.
@@ -67,10 +70,14 @@ This repo is also a Cursor and Grok Bot plugin (`.cursor-plugin/plugin.json`
 and `.cursor-plugin/mcp.json`). The plugin bundles the hosted MCP server and
 the [Blowhorn skill](skills/blowhorn/SKILL.md).
 
-- **Read-only.** The hosted server is read-only in v1. Its six tools
-  (`getConnections`, `getEvents`, `getContentItem`, `listContentItems`,
-  `listSchedules` and `getScheduleById`) review profiles, activity, content
-  and schedules. It cannot draft, queue, schedule or publish.
+- **Reads and approval-gated writes.** Seven read tools (`getConnections`,
+  `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`,
+  `getScheduleById` and `getPlatformSessions`) review profiles, activity,
+  content, schedules and platform sessions. Two write tools
+  (`insertContentItem` and `updateContentItem`) need the `content:write`
+  scope and queue content for human approval (`approved=false`, a pending
+  request). The server cannot approve or publish. `updateContentItem`
+  requires `expectedFingerprint` in its input.
 - **Sign-in.** Sign in with your Blowhorn account through OAuth when the
   client asks. The plugin's MCP file is only the hosted URL: no API keys, no
   headers and no variables.
@@ -150,7 +157,7 @@ Register the hosted server as a [Remote MCP](https://docs.arcade.dev/en/operate/
 3. Under Advanced settings, choose OAuth2 authorization. Leave Client ID, Client Secret, Authorization URL and Token URL empty so Arcade uses dynamic client registration with PKCE, the same pattern as [Arcade's Atlassian remote MCP guide](https://docs.arcade.dev/en/operate/governance/remote-mcp-servers/atlassian).
 4. Save, complete the Blowhorn OAuth sign-in, then pick the tools in an MCP Gateway.
 
-The hosted tools are read-only: `getConnections`, `getEvents`, `getContentItem`, `listContentItems`, `listSchedules` and `getScheduleById`. This server offers tools only: no prompts, resources or sampling. This is a connection you add in your Arcade project. It is not a public Arcade catalog listing.
+The hosted reads are `getConnections`, `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById` and `getPlatformSessions`. `insertContentItem` and `updateContentItem` need the `content:write` scope and only queue content for human approval. This server offers tools only: no prompts, resources or sampling. This is a connection you add in your Arcade project. It is not a public Arcade catalog listing.
 
 ## Example prompts
 

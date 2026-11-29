@@ -1,0 +1,28 @@
+{
+  "$comment": "The MCP tool catalog the hosted smoke expects from Cloud, per Cloud version. Source of the contract: meshery/schemas docs/mcp-operation-contract.md (the x-mcp annotations), which annotates 11 operations. Read by scripts/hosted-tools.js; the smoke fails on any missing or extra tool.",
+  "operations": [
+    { "name": "listContentItems", "access": "read", "served": true },
+    { "name": "getContentItem", "access": "read", "served": true },
+    { "name": "getEvents", "access": "read", "served": true },
+    { "name": "getConnections", "access": "read", "served": true },
+    { "name": "listSchedules", "access": "read", "served": true },
+    { "name": "getScheduleById", "access": "read", "served": true },
+    { "name": "getPlatformSessions", "access": "read", "served": true },
+    { "name": "insertContentItem", "access": "write", "scope": "content:write", "served": true },
+    { "name": "updateContentItem", "access": "write", "scope": "content:write", "served": true },
+    { "name": "getUser", "access": "read", "served": false, "note": "contract-only: Cloud does not serve it yet; never require it in a floor until a Cloud version does" },
+    { "name": "getFeaturesByOrganization", "access": "read", "served": false, "note": "contract-only: Cloud does not serve it yet; never require it in a floor until a Cloud version does" }
+  ],
+  "floors": {
+    "production": "1.0.397",
+    "staging": "6560"
+  },
+  "belowFloor": {
+    "required": ["listContentItems", "getContentItem", "getEvents", "getConnections", "listSchedules", "getScheduleById"],
+    "optional": ["getPlatformSessions"]
+  },
+  "atFloor": {
+    "required": ["listContentItems", "getContentItem", "getEvents", "getConnections", "listSchedules", "getScheduleById", "getPlatformSessions", "insertContentItem", "updateContentItem"],
+    "optional": []
+  }
+}
