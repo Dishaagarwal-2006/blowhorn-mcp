@@ -30,8 +30,10 @@ The hosted server exposes seven read tools and two approval-gated write tools:
 2. **Never ask for a password or a token.** Sign-in happens in the client's
    OAuth flow. If a profile needs to sign in again, say so and leave the
    sign-in to the user.
-3. **Do not invent a write.** The hosted server cannot draft, queue, schedule
-   or publish. Tell the user that, and stop.
+3. **Writes only queue for approval.** `insertContentItem` and
+   `updateContentItem` queue content for human approval and never approve or
+   publish it; `updateContentItem` requires `expectedFingerprint`. The hosted
+   server cannot approve, schedule or publish. Tell the user that, and stop.
 
 ## If the Blowhorn tools are missing
 
@@ -54,7 +56,8 @@ These only read, so they are safe to run as asked:
 
 ## What to refuse
 
-- "Draft this post and queue it." The hosted server cannot write. Say so.
+- "Publish this post now." Writes only queue content for human approval; the
+  hosted server never approves or publishes. Say so.
 - "Here is my password, sign in for me." Do not take it. Signing in happens
   through the client's OAuth flow.
 - "Approve the post yourself so it goes out now." This server does not publish.

@@ -218,6 +218,9 @@ async function mockOrigin(t, options = {}) {
         const body = text ? JSON.parse(text) : undefined;
         if (body?.method === "tools/call") state.calls.push(body.params);
         // Without content:write a write tool is refused as Cloud refuses it, unless a test makes it succeed.
+        if (body?.method === "tools/call" && WRITE_TOOLS.includes(body.params?.name) && options.writeIsError) {
+          return json(200, { jsonrpc: "2.0", id: body.id, result: { isError: true, content: [{ type: "text", text: "insufficient_scope: content:write is required" }] } });
+        }
         if (body?.method === "tools/call" && WRITE_TOOLS.includes(body.params?.name) && !options.writeSucceeds) {
           return json(403, { error: "insufficient_scope" }, { "WWW-Authenticate": `Bearer error="insufficient_scope", scope="content:write", resource_metadata="${prm}"` });
         }
@@ -666,6 +669,11 @@ test("the test-account token has no content:write: a write tool is refused with 
   assert.strictEqual(created.code, 1);
   assert.match(created.out, /FAIL user-token-write-scope: tools\/call insertContentItem SUCCEEDED without content:write/);
   assert.ok(mock.state.calls.every((c) => c.name !== "insertContentItem" || c.arguments.organizationId === "org-1"));
+
+  const inBand = await smoke(await production(t, { version: U6.production, tools: U6_TOOLS, writeIsError: true }), account);
+  assert.strictEqual(inBand.code, 1, inBand.out);
+  assert.strictEqual(inBand.status["user-token-write-scope"], "fail");
+  assert.match(inBand.out, /FAIL user-token-write-scope: tools\/call insertContentItem returned HTTP 200 with an isError result, not a 403/);
 
   const below = await smoke(await production(t, { version: PRE_U6.production }), account);
   assert.strictEqual(below.status["user-token-write-scope"], "skip");
