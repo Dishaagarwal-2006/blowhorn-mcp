@@ -231,6 +231,21 @@ test("engine.json still wins over a bundle's blowhorn: the recorded checkout ser
   assert.deepStrictEqual(server.args, ["mcp-server"]);
 });
 
+test("engine.json: a bundled engine home serves through the bundle's bin/blowhorn", () => {
+  const bundle = fs.realpathSync(scratch());
+  const resources = path.join(bundle, "Blowhorn.app", "Contents", "Resources", "engine");
+  fs.mkdirSync(path.join(resources, "engine"), { recursive: true });
+  write(path.join(resources, "BUNDLED_ENGINE"), "");
+  const door = stubFrontDoor(path.join(resources, "bin", "blowhorn"));
+  const checkout = scratch();
+  fs.symlinkSync(path.join(resources, "engine"), path.join(checkout, "engine"));
+  const home = scratch();
+  engineRecord(home, { checkout, python: "/unused/python" });
+  const server = L.resolveServer(["--version"], { env: { PATH: NO_BLOWHORN_PATH }, home, applicationsDirs: [scratch()] });
+  assert.strictEqual(server.file, door);
+  assert.deepStrictEqual(server.args, ["mcp-server", "--version"]);
+});
+
 test("never runs itself, or any node script, as the app's launcher", () => {
   const home = scratch();
   const bin = path.join(home, ".local", "bin");
