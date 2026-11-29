@@ -5,6 +5,9 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Listing: the minimum app version is Blowhorn 2.18.1 (was 1.61.0), the first
+  whose engine binary serves `blowhorn mcp-server`; the launcher has no Python
+  route, so an older app is refused with the way to update it.
 ## 1.2.2
 
 - Docs and listings: the hosted server has seven read tools and two
