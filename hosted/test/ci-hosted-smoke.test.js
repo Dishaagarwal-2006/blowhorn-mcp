@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { headerIndex, loadTestAccount, pickSecretRow, SECRET_NAME, DEFAULT_TEST_EMAIL } from "../scripts/secrets-sheet-password.js";
+import { headerIndex, loadTestAccount, pickSecretRow, SECRET_NAME, STAGING_SECRET_NAME, DEFAULT_TEST_EMAIL } from "../scripts/secrets-sheet-password.js";
 import { signedInPassed, runHostedSmokeLogin, smokeBases, stagingSignedInNotProvisioned, STAGING_ACCOUNT_UNPROVISIONED } from "../scripts/run-hosted-smoke-login.js";
 import { parseArgs, pickRun, runIsDone, runSucceeded } from "../scripts/wait-for-publish-workflow.js";
 
@@ -33,14 +33,20 @@ test("headerIndex is case-insensitive on the header labels", () => {
 test("loadTestAccount uses the environment and does not fetch", async () => {
   let fetches = 0;
   const account = await loadTestAccount({
-    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env", BLOWHORN_MCP_TEST_EMAIL: "custom@example.test" },
+    env: {
+      BLOWHORN_MCP_TEST_PASSWORD: "from-env",
+      BLOWHORN_MCP_TEST_PASSWORD_STAGING: "from-staging",
+      BLOWHORN_MCP_TEST_EMAIL: "custom@example.test",
+    },
     fetchImpl: async () => {
       fetches += 1;
       throw new Error("network should not run");
     },
   });
   assert.equal(account.source, "env");
+  assert.equal(account.stagingSource, "env");
   assert.equal(account.password, "from-env");
+  assert.equal(account.stagingPassword, "from-staging");
   assert.equal(account.email, "custom@example.test");
   assert.equal(fetches, 0);
 });
@@ -155,12 +161,12 @@ test("runHostedSmokeLogin exits 0 when signed-in checks pass on every origin", a
   assert.equal(code, 0);
 });
 
-test("stagingSignedInNotProvisioned is only the pinned-to-production skip", () => {
+test("stagingSignedInNotProvisioned is only the unset staging-password skip", () => {
   assert.equal(stagingSignedInNotProvisioned([]), false);
   assert.equal(stagingSignedInNotProvisioned([{ name: "user-token", status: "pass" }]), false);
   assert.equal(stagingSignedInNotProvisioned([{ name: "user-token", status: "skip", detail: "test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD is unset" }]), false);
   assert.equal(
-    stagingSignedInNotProvisioned([{ name: "user-token", status: "skip", detail: 'test account sign-in skipped: the test account is pinned to production Cloud https://cloud.blowhorn.ai, and the authorization_endpoint is at https://staging-cloud.layer5.io; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base' }]),
+    stagingSignedInNotProvisioned([{ name: "user-token", status: "skip", detail: 'test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset (staging test account not provisioned)' }]),
     true,
   );
 });
@@ -188,7 +194,7 @@ test("runHostedSmokeLogin skips staging signed-in when the test account is not p
         code: 0,
         results: [
           { name: "healthz", status: "pass" },
-          { name: "user-token", status: "skip", detail: 'test account sign-in skipped: the test account is pinned to production Cloud https://cloud.blowhorn.ai, and the authorization_endpoint is at https://staging-cloud.layer5.io; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base' },
+          { name: "user-token", status: "skip", detail: 'test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset (staging test account not provisioned)' },
         ],
       };
     },
@@ -212,7 +218,7 @@ test("runHostedSmokeLogin still fails production when signed-in checks do not pa
       if (base === "https://mcp-staging.example.test") {
         return {
           code: 0,
-          results: [{ name: "user-token", status: "skip", detail: 'test account sign-in skipped: the test account is pinned to production Cloud https://cloud.blowhorn.ai, and the authorization_endpoint is at https://staging-cloud.layer5.io; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base' }],
+          results: [{ name: "user-token", status: "skip", detail: 'test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset (staging test account not provisioned)' }],
         };
       }
       return { code: 0, results: [{ name: "healthz", status: "pass" }] };
@@ -241,7 +247,7 @@ test("runHostedSmokeLogin still fails staging when other checks fail, even if si
         code: 1,
         results: [
           { name: "healthz", status: "fail", detail: "GET /healthz 500" },
-          { name: "user-token", status: "skip", detail: 'test account sign-in skipped: the test account is pinned to production Cloud https://cloud.blowhorn.ai, and the authorization_endpoint is at https://staging-cloud.layer5.io; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base' },
+          { name: "user-token", status: "skip", detail: 'test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset (staging test account not provisioned)' },
         ],
       };
     },
@@ -298,6 +304,117 @@ test("runHostedSmokeLogin exits 0 without the unprovisioned skip when staging si
   assert.equal(code, 0);
   assert.ok(!lines.some((l) => l.includes(STAGING_ACCOUNT_UNPROVISIONED)));
   assert.ok(!lines.some((l) => /release is failed/.test(l)));
+});
+
+test("runHostedSmokeLogin makes staging signed-in a hard gate when the staging password is set", async () => {
+  const lines = [];
+  const code = await runHostedSmokeLogin({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env", BLOWHORN_MCP_TEST_PASSWORD_STAGING: "from-staging" },
+    deployments: [
+      { name: "production", publicOrigin: "https://mcp.example.test" },
+      { name: "staging", publicOrigin: "https://mcp-staging.example.test" },
+    ],
+    loadAccount: async () => ({ password: "from-env", email: DEFAULT_TEST_EMAIL, source: "env", stagingPassword: "from-staging", stagingSource: "env" }),
+    smoke: async ({ base, env }) => {
+      if (base === "https://mcp.example.test") {
+        assert.equal(env.BLOWHORN_MCP_TEST_PASSWORD, "from-env");
+        return { code: 0, results: [{ name: "user-token-initialize", status: "pass" }] };
+      }
+      assert.equal(env.BLOWHORN_MCP_TEST_PASSWORD_STAGING, "from-staging");
+      return {
+        code: 0,
+        results: [
+          { name: "healthz", status: "pass" },
+          { name: "user-token", status: "skip", detail: "test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset (staging test account not provisioned)" },
+        ],
+      };
+    },
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 1);
+  assert.ok(lines.some((l) => /release is failed/.test(l) && l.includes("https://mcp-staging.example.test")));
+  assert.ok(!lines.some((l) => l.includes(`SKIP signed-in initialize and tools/list on https://mcp-staging.example.test`)));
+});
+
+test("runHostedSmokeLogin exits 0 when staging signed-in passes with the staging password", async () => {
+  const lines = [];
+  const code = await runHostedSmokeLogin({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env", BLOWHORN_MCP_TEST_PASSWORD_STAGING: "from-staging" },
+    deployments: [
+      { name: "production", publicOrigin: "https://mcp.example.test" },
+      { name: "staging", publicOrigin: "https://mcp-staging.example.test" },
+    ],
+    loadAccount: async () => ({ password: "from-env", email: DEFAULT_TEST_EMAIL, source: "env", stagingPassword: "from-staging", stagingSource: "env" }),
+    smoke: async () => ({
+      code: 0,
+      results: [{ name: "user-token-initialize", status: "pass" }, { name: "user-token-tools-list", status: "pass" }],
+    }),
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 0);
+  assert.ok(!lines.some((l) => l.includes(STAGING_ACCOUNT_UNPROVISIONED)));
+  assert.ok(!lines.some((l) => /release is failed/.test(l)));
+});
+
+test("loadTestAccount reads the staging password from the environment without fetching", async () => {
+  let fetches = 0;
+  const account = await loadTestAccount({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env", BLOWHORN_MCP_TEST_PASSWORD_STAGING: "from-staging", BLOWHORN_MCP_TEST_EMAIL: "custom@example.test" },
+    fetchImpl: async () => { fetches += 1; throw new Error("network should not run"); },
+  });
+  assert.equal(account.source, "env");
+  assert.equal(account.stagingSource, "env");
+  assert.equal(account.password, "from-env");
+  assert.equal(account.stagingPassword, "from-staging");
+  assert.equal(fetches, 0);
+});
+
+test("loadTestAccount leaves staging unset when the environment and sheet have no staging secret", async () => {
+  const account = await loadTestAccount({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
+    fetchImpl: async () => { throw new Error("no network"); },
+  });
+  assert.equal(account.password, "from-env");
+  assert.equal(account.stagingPassword, undefined);
+  assert.equal(account.stagingSource, undefined);
+});
+
+test("loadTestAccount reads the staging secret from the sheet when only production is in the environment", async () => {
+  const adc = JSON.stringify({
+    type: "authorized_user",
+    client_id: "client",
+    client_secret: "secret",
+    refresh_token: "refresh",
+  });
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes("oauth2.googleapis.com/token")) {
+      return { ok: true, status: 200, json: async () => ({ access_token: "adc-access-token" }) };
+    }
+    if (String(url).includes("spreadsheets")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          values: [
+            HEADER,
+            ["production", "blowhorn", "user account", "test+mcp@blowhorn.ai", "prod-sheet", SECRET_NAME, ""],
+            ["staging", "blowhorn", "user account", "test+mcp@blowhorn.ai", "staging-sheet", STAGING_SECRET_NAME, ""],
+          ],
+        }),
+      };
+    }
+    throw new Error(`unexpected url ${url}`);
+  };
+  const account = await loadTestAccount({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
+    fetchImpl,
+    readFile: () => adc,
+    adcPath: "/dev/null",
+  });
+  assert.equal(account.source, "env");
+  assert.equal(account.password, "from-env");
+  assert.equal(account.stagingSource, "sheet");
+  assert.equal(account.stagingPassword, "staging-sheet");
 });
 
 test("smokeBases follows deployments.json public origins", () => {
