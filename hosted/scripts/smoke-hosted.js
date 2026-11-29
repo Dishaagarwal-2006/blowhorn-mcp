@@ -57,8 +57,26 @@ export const EXPECTED_PROTOCOL_VERSION = "2025-11-25";
  */
 export const EXPECTED_TOOLS = BELOW_FLOOR_REQUIRED;
 export const OPTIONAL_TOOLS = BELOW_FLOOR_OPTIONAL;
-/** A resource that must not be accepted at https://mcp.blowhorn.ai/mcp. Used as the default wrong-audience mint. */
+/**
+ * Production's MCP resource. The wrong-audience mint on production uses this
+ * URI: the authorization server issues a token, and the gateway at
+ * https://mcp.blowhorn.ai/mcp must refuse it with 401 invalid_token.
+ * Staging does not issue tokens for this URI; a request for it must be
+ * refused with RFC 8707 invalid_target (check `invalid-target`). Do not add
+ * this URI to staging audiences just to make a mint succeed.
+ */
 export const WRONG_AUDIENCE_RESOURCE = "https://cloud.blowhorn.ai/mcp";
+
+/** A resource this deployment's authorization server will mint, but that the gateway under test must refuse. Production is WRONG_AUDIENCE_RESOURCE; staging is its own Cloud MCP resource. */
+export function gatewayWrongAudienceResource(kind) {
+  const d = DEPLOYMENTS.find((x) => x.name === kind);
+  return d ? `${d.cloudBase}/mcp` : WRONG_AUDIENCE_RESOURCE;
+}
+
+function resultHasInvalidTarget(results) {
+  return results.some((r) => /(?:^|[\s;])error="?invalid_target"?/i.test(r.detail ?? ""));
+}
+
 /** Tried in order for the one read tools/call. */
 const READ_CALLS = ["getEvents", "listContentItems"];
 const ACCEPT = "application/json, text/event-stream";
@@ -1002,21 +1020,49 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
 }
 
 /**
- * Mints a user token for WRONG_AUDIENCE_RESOURCE with the test account, using
- * a child report so a setup skip or failure does not fail the main run.
- * The minted token, when obtained, is still checked on /mcp by the caller.
+ * Mints a user token for `resource` with the test account, using a child
+ * report so a setup skip or failure does not fail the main run. The minted
+ * token, when obtained, is still checked on /mcp by the caller.
  */
-async function mintWrongAudienceToken(ctx, as, clientId, email, password) {
+async function mintWrongAudienceToken(ctx, as, clientId, email, password, resource = WRONG_AUDIENCE_RESOURCE) {
   const child = { ...ctx, report: new Report(() => {}, ctx.secrets) };
   try {
-    const token = await obtainUserToken(child, as, clientId, email, password, { resource: WRONG_AUDIENCE_RESOURCE });
+    const token = await obtainUserToken(child, as, clientId, email, password, { resource });
     if (token) return { token };
     const last = child.report.results.at(-1);
-    const reason = last ? `${last.name} ${last.status}: ${last.detail}` : `no token minted for ${WRONG_AUDIENCE_RESOURCE}`;
+    const reason = last ? `${last.name} ${last.status}: ${last.detail}` : `no token minted for ${resource}`;
     return { reason: `${reason}; audience binding not checked` };
   } catch (err) {
-    return { reason: `could not mint a token for ${WRONG_AUDIENCE_RESOURCE}: ${err?.message ?? err}` };
+    return { reason: `could not mint a token for ${resource}: ${err?.message ?? err}` };
   }
+}
+
+/**
+ * Staging (and any non-production deployment) must not issue a token for
+ * WRONG_AUDIENCE_RESOURCE. RFC 8707 invalid_target on that request is a pass:
+ * the authorization server failed closed. A minted token is a fail. Any
+ * other authorize or token error is also a fail, not a skip.
+ */
+export async function checkInvalidTarget(ctx, as, clientId, email, password) {
+  const child = { ...ctx, report: new Report(() => {}, ctx.secrets) };
+  let token;
+  try {
+    token = await obtainUserToken(child, as, clientId, email, password, { resource: WRONG_AUDIENCE_RESOURCE });
+  } catch (err) {
+    ctx.report.fail("invalid-target", `could not probe ${WRONG_AUDIENCE_RESOURCE}: ${err?.message ?? err}`);
+    return;
+  }
+  if (token) {
+    ctx.report.fail("invalid-target", `the authorization server minted a token for ${WRONG_AUDIENCE_RESOURCE}; it must refuse that resource with invalid_target`);
+    return;
+  }
+  const last = child.report.results.at(-1);
+  const detail = last ? `${last.name} ${last.status}: ${last.detail}` : `no response for ${WRONG_AUDIENCE_RESOURCE}`;
+  if (resultHasInvalidTarget(child.report.results)) {
+    ctx.report.pass("invalid-target", `authorization server refused ${WRONG_AUDIENCE_RESOURCE} with invalid_target (${detail})`);
+    return;
+  }
+  ctx.report.fail("invalid-target", `${detail}; expected invalid_target for ${WRONG_AUDIENCE_RESOURCE}`);
 }
 
 /** A token for another audience must be refused on /mcp. */
@@ -1092,9 +1138,16 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   }
   if (wrongAud) await step("wrong-audience", () => checkWrongAudience(ctx, wrongAud.value));
   else if (userToken) {
-    const minted = await mintWrongAudienceToken(ctx, as, registered.clientId, email, password);
+    // Staging must refuse the production MCP URI at the authorization server.
+    // Production already mints that URI for the gateway check below; do not
+    // add a skip or a second check there, so production counts stay the same.
+    if (ctx.cloud?.kind && ctx.cloud.kind !== "production") {
+      await step("invalid-target", () => checkInvalidTarget(ctx, as, registered.clientId, email, password));
+    }
+    const resource = gatewayWrongAudienceResource(ctx.cloud?.kind);
+    const minted = await mintWrongAudienceToken(ctx, as, registered.clientId, email, password, resource);
     if (minted.token) await step("wrong-audience", () => checkWrongAudience(ctx, minted.token));
-    else report.skip("wrong-audience", minted.reason ?? `${ENV_NAMES.wrongAudToken.join(" and ")} is unset and a token for ${WRONG_AUDIENCE_RESOURCE} could not be minted`);
+    else report.skip("wrong-audience", minted.reason ?? `${ENV_NAMES.wrongAudToken.join(" and ")} is unset and a token for ${resource} could not be minted`);
   } else {
     report.skip("wrong-audience", `${ENV_NAMES.wrongAudToken.join(" and ")} is unset (a token minted for another audience); audience binding not checked`);
   }
