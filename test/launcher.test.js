@@ -227,7 +227,7 @@ test("engine.json still wins over a bundle's blowhorn: the recorded checkout ser
   const home = scratch();
   engineRecord(home, { checkout, python: "/unused/python" });
   const server = L.resolveServer([], { env: { PATH: NO_BLOWHORN_PATH }, home, applicationsDirs: [apps] });
-  assert.strictEqual(server.file, path.join(checkout, "engine", "rust", "target", "release", "blowhorn"));
+  assert.strictEqual(server.file, path.join(fs.realpathSync(checkout), "engine", "rust", "target", "release", "blowhorn"));
   assert.deepStrictEqual(server.args, ["mcp-server"]);
 });
 
