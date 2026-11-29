@@ -195,7 +195,7 @@ function logo() {
   process.stdout.write(`ok ${file} is a 512x512 PNG\n`);
 }
 
-const TARBALL = ["LICENSE", "README.md", "bin/blowhorn-mcp.js", "lib/launcher-common.js", "package.json"];
+const TARBALL = ["LICENSE", "README.md", "bin/blowhorn-mcp.js", "lib/EngineRecord.schema.json", "lib/launcher-common.js", "package.json"];
 
 // The file paths in `npm pack --dry-run --json` output for package `name`.
 // npm 10 and 11 print an array of packs; npm 12 prints an object keyed by

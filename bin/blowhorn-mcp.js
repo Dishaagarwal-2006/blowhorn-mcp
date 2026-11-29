@@ -3,34 +3,29 @@
 "use strict";
 /*
  * The npm launcher for blowhorn-mcp. The MCP server itself ships inside the
- * Blowhorn app (its `blowhorn mcp-server`; older apps carry the Python
- * `blowhorn.mcp_server` module instead); this launcher finds it and runs it
- * over stdio, handing every argument, stdin, stdout and the exit code
- * straight through.
+ * Blowhorn app as `blowhorn mcp-server` (the Rust binary); this launcher
+ * finds it and runs it over stdio, handing every argument, stdin, stdout and
+ * the exit code straight through. There is no Python path.
  *
  * Where it looks, first match wins:
  *   1. ~/.local/bin/blowhorn-mcp, the launcher the app writes (never this
  *      npm launcher, never a node script);
  *   2. the engine the app recorded in ~/Library/Application Support/Blowhorn/engine.json
- *      (its `python`, with PYTHONPATH <checkout>/engine);
+ *      (its `checkout`, as EngineRecord names that field). The front door is
+ *      the same one the desktop app resolves (`frontDoorBinary`):
+ *      `<checkout>/engine/rust/target/release/blowhorn` for a source checkout,
+ *      or `bin/blowhorn` for a bundled engine (BUNDLED_ENGINE at the code root);
  *   3. the app bundle: /Applications/Blowhorn.app, then ~/Applications/Blowhorn.app
  *      (the order the app-written shim uses). Its own `blowhorn` command serves
- *      MCP (`blowhorn mcp-server`) and is also the command every tool call runs;
- *      the launcher asks it once whether it can (an older app's `blowhorn` has no
- *      `mcp-server`). An older app falls back to the bundle's Python engine.
+ *      MCP (`blowhorn mcp-server`) and is also the command every tool call runs.
  *
- * The Python routes (2, and 3 on an older app) run `python -P -m`: plain `-m` puts
- * the MCP client's working directory first on sys.path, so a json.py or blowhorn/
- * in that folder would shadow the server's own modules. -P needs Python 3.11;
- * the engine's floor is 3.14.
+ * Routes 2 and 3 ask the binary once whether it can serve, with the server's
+ * own coverage check (it reads only the tool list and exits 0 when it can);
+ * a refusal, a failure or a hang past the bound is a clear error. An engine
+ * or app with no `mcp-server` does not fall back to Python.
  *
- * The Python routes also need the `blowhorn` command every tool call runs. The
- * launcher resolves it the way the server's default_cli does
- * (engine/blowhorn/mcp_server/__main__.py), with ~/.local/bin/blowhorn second,
- * since a GUI MCP client's PATH lacks ~/.local/bin: BLOWHORN_MCP_CLI as given,
- * ~/.local/bin/blowhorn (set as BLOWHORN_MCP_CLI), `blowhorn` on PATH, then
- * the engine's checkout wrapper tools/bin/blowhorn.sh. When none resolves, as
- * on a Mac where the app was never opened, it refuses before the server starts.
+ * A BLOWHORN_MCP_CLI the user set reaches the server as given; otherwise the
+ * server runs its own binary for tool calls, so the launcher sets nothing.
  *
  * stdout belongs to the server's JSON-RPC: this launcher writes there only
  * for `--launcher-version`. Its own errors go to stderr as TOON, exit 1.
@@ -41,46 +36,75 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 // The shared launcher core, which the private repo's blowhorn-axi launcher uses too.
-const { INSTALL_URL, toon, isExecutable, realpath, findOnPath, findInstalledLauncher, passthrough } = require("../lib/launcher-common.js");
+const { INSTALL_URL, toon, isExecutable, findInstalledLauncher, passthrough } = require("../lib/launcher-common.js");
 
 const PKG = require("../package.json");
-const SERVER_MODULE = "blowhorn.mcp_server";
-/** How long an app's `blowhorn` may take to say whether it serves MCP. An older one starts its Python engine to refuse (about 1.5 s). */
+/** Vendored from blowhorn-ai/blowhorn schemas/dist/EngineRecord.schema.json. Reads stay lenient, like the app's reader. */
+const ENGINE_RECORD_SCHEMA = require("../lib/EngineRecord.schema.json");
+/** How long a `blowhorn` may take to say whether it serves MCP. An older one starts its engine to refuse (about 1.5 s). */
 const PROBE_TIMEOUT_MS = 15000;
-
-/** The interpreter and PYTHONPATH of an engine that holds the MCP server, or null. */
-function engineAt(python, pythonPath) {
-  if (!isExecutable(python)) return null;
-  if (!fs.existsSync(path.join(pythonPath, "blowhorn", "mcp_server", "__main__.py"))) return null;
-  return { python, pythonPath };
-}
+const BUNDLED_MARKER = "BUNDLED_ENGINE";
+const FRONT_DOOR_CHECKOUT = path.join("engine", "rust", "target", "release", "blowhorn");
+const FRONT_DOOR_BUNDLED = path.join("bin", "blowhorn");
+const ENGINE_RECORD_REL = path.join("Library", "Application Support", "Blowhorn", "engine.json");
 
 /**
- * The engine the app recorded in engine.json (`checkout` and `python`), or null when it cannot be used.
- * A second reader of the record beside the app's own engine-record.sh; the app's engine-record.ts names both.
+ * The checkout the app recorded in engine.json, or null when the file is
+ * missing or is not a record. The field name comes from EngineRecord
+ * (`checkout`); reads are lenient (a record that names a checkout still
+ * reads, even if other required write fields are absent), matching
+ * desktop/src/main/engine-record.ts.
  */
-function recordedEngine(home) {
-  const record = path.join(home, "Library", "Application Support", "Blowhorn", "engine.json");
+function recordedCheckout(home) {
+  const checkoutProp = ENGINE_RECORD_SCHEMA.properties && ENGINE_RECORD_SCHEMA.properties.checkout;
+  if (!checkoutProp || checkoutProp.type !== "string" || !(ENGINE_RECORD_SCHEMA.required || []).includes("checkout")) {
+    throw new Error("lib/EngineRecord.schema.json no longer names checkout as a required string");
+  }
+  const record = path.join(home, ENGINE_RECORD_REL);
   let doc;
   try {
     doc = JSON.parse(fs.readFileSync(record, "utf8"));
   } catch {
     return null;
   }
-  if (!doc || typeof doc.checkout !== "string" || typeof doc.python !== "string" || !doc.checkout || !doc.python) return null;
-  return engineAt(doc.python, path.join(doc.checkout, "engine"));
+  if (!doc || typeof doc !== "object" || typeof doc.checkout !== "string" || !doc.checkout) return null;
+  try {
+    if (!fs.statSync(doc.checkout).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  return doc.checkout;
 }
 
 /**
- * The app bundle's own `blowhorn` command, which serves MCP itself and runs every tool call, or
- * null when the bundle has none that can serve. An app's `blowhorn` is no proof by itself: older
- * apps carry one that has no `mcp-server`, and their Python engine serves instead. So it is asked
- * once, with the server's own coverage check (it reads only the tool list and exits 0 when it
- * can serve); a refusal, a failure or a hang past the bound means it cannot.
+ * The front door of the engine at `checkout`, or null when it has none.
+ * Same rule as desktop/src/main/checkout.ts `frontDoorBinary` and
+ * engine/blowhorn/paths.py `front_door`: the code root is the folder holding
+ * `<checkout>/engine` once links are resolved (the checkout itself, or, for
+ * a bundled home whose `engine` links into the bundle, the bundle's
+ * Contents/Resources/engine). A bundled engine carries `bin/blowhorn`; a
+ * checkout builds `engine/rust/target/release/blowhorn`.
  */
-function bundleFrontDoor(engineDir, env) {
-  const door = path.join(engineDir, "bin", "blowhorn");
-  if (!isExecutable(door)) return null;
+function frontDoorBinary(checkout) {
+  let codeRoot;
+  try {
+    codeRoot = path.dirname(fs.realpathSync(path.join(checkout, "engine")));
+  } catch {
+    return null;
+  }
+  const relative = fs.existsSync(path.join(codeRoot, BUNDLED_MARKER)) ? FRONT_DOOR_BUNDLED : FRONT_DOOR_CHECKOUT;
+  const binary = path.join(codeRoot, relative);
+  return isExecutable(binary) ? binary : null;
+}
+
+/**
+ * `door` when it can serve MCP, else null. An app's or checkout's `blowhorn`
+ * is no proof by itself: older ones have no `mcp-server`. It is asked once
+ * with the server's own coverage check; a refusal, a failure or a hang past
+ * the bound means it cannot.
+ */
+function servingFrontDoor(door, env) {
+  if (!door) return null;
   const asked = spawnSync(door, ["mcp-server", "--check-coverage"], { env, stdio: "ignore", timeout: PROBE_TIMEOUT_MS });
   return asked.status === 0 ? door : null;
 }
@@ -94,56 +118,36 @@ function findBundle(applicationsDirs) {
   return null;
 }
 
-/**
- * The server's environment, or `{ error }` when no `blowhorn` command resolves
- * for it. Mirrors default_cli in engine/blowhorn/mcp_server/__main__.py, plus
- * ~/.local/bin/blowhorn, which it sets as BLOWHORN_MCP_CLI when that is unset.
- */
-function serverEnv(env, pythonPath, home) {
-  const out = { ...env, PYTHONPATH: env.PYTHONPATH ? `${pythonPath}${path.delimiter}${env.PYTHONPATH}` : pythonPath };
-  if (out.BLOWHORN_MCP_CLI) return { env: out };
-  const cli = path.join(home, ".local", "bin", "blowhorn");
-  if (isExecutable(cli)) return { env: { ...out, BLOWHORN_MCP_CLI: cli } };
-  if (findOnPath("blowhorn", out)) return { env: out };
-  // default_cli's checkout wrapper: Path(__file__).resolve().parents[3] / "tools/bin/blowhorn.sh".
-  const main = realpath(path.join(pythonPath, "blowhorn", "mcp_server", "__main__.py"));
-  const wrapper = path.join(path.dirname(path.dirname(path.dirname(path.dirname(main)))), "tools", "bin", "blowhorn.sh");
-  if (fs.existsSync(wrapper)) return { env: out };
+function mcpServerMissing(detail) {
   return {
     error: toon(
-      [["error", { code: "blowhorn_setup_incomplete", detail: `no blowhorn command found: BLOWHORN_MCP_CLI is unset, and neither ${cli}, blowhorn on PATH nor ${wrapper} exists` }]],
-      ["Open Blowhorn once so it can finish setup", "Then start your MCP client again"],
+      [["error", { code: "blowhorn_mcp_server_missing", detail }]],
+      [`Update or reinstall Blowhorn from ${INSTALL_URL}`, "Then open Blowhorn once and start your MCP client again"],
     ),
   };
 }
 
 /**
  * What to run for `argv`: `{ file, args, env }`, or `{ error }` (a TOON
- * record for stderr) when no Blowhorn app is found, the one found cannot
- * serve, or its setup has not finished. The roots are parameters so a test
- * can point them anywhere.
+ * record for stderr) when no Blowhorn app is found or the one found cannot
+ * serve. The roots are parameters so a test can point them anywhere.
  */
 function resolveServer(argv, { env = process.env, home = os.homedir(), applicationsDirs = ["/Applications", path.join(home, "Applications")], self = __filename } = {}) {
   const shim = findInstalledLauncher([path.join(home, ".local", "bin", "blowhorn-mcp")], self);
   if (shim) return { file: shim, args: argv, env };
+  const checkout = recordedCheckout(home);
+  if (checkout) {
+    const door = servingFrontDoor(frontDoorBinary(checkout), env);
+    if (door) return { file: door, args: ["mcp-server", ...argv], env };
+    const record = path.join(home, ENGINE_RECORD_REL);
+    return mcpServerMissing(`the engine recorded in ${record} (${checkout}) has no blowhorn mcp-server`);
+  }
   const bundle = findBundle(applicationsDirs);
   const engineDir = bundle && path.join(bundle, "Contents", "Resources", "engine");
-  const recorded = recordedEngine(home);
-  const door = !recorded && bundle ? bundleFrontDoor(engineDir, env) : null;
+  const door = engineDir ? servingFrontDoor(path.join(engineDir, "bin", "blowhorn"), env) : null;
   if (door) return { file: door, args: ["mcp-server", ...argv], env };
-  const engine = recorded || (bundle && engineAt(path.join(engineDir, "bin", "python"), path.join(engineDir, "engine")));
-  if (engine) {
-    const server = serverEnv(env, engine.pythonPath, home);
-    if (server.error) return server;
-    return { file: engine.python, args: ["-P", "-m", SERVER_MODULE, ...argv], env: server.env };
-  }
   if (bundle) {
-    return {
-      error: toon(
-        [["error", { code: "blowhorn_mcp_server_missing", detail: `found ${bundle} but not the MCP server inside it; this Blowhorn is damaged or predates the MCP server` }]],
-        [`Update or reinstall Blowhorn from ${INSTALL_URL}`, "Then open Blowhorn once and start your MCP client again"],
-      ),
-    };
+    return mcpServerMissing(`found ${bundle} but not a blowhorn mcp-server inside it; this Blowhorn is damaged or predates the Rust MCP server`);
   }
   const looked = applicationsDirs.map((dir) => path.join(dir, "Blowhorn.app")).join(" or ");
   return {
