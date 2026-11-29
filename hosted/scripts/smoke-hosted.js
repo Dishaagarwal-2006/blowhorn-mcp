@@ -916,8 +916,7 @@ async function checkWriteScope(ctx, label, client, tools, seen) {
   let outcome;
   try {
     const result = await client.callTool({ name: tool.name, arguments: markedArguments(tool, fromEnv(env, "organization")) });
-    const text = JSON.stringify(result.content ?? []);
-    outcome = result.isError && /insufficient_scope/.test(text) ? { ok: true } : { ok: false, why: result.isError ? "returned isError without insufficient_scope" : "SUCCEEDED without content:write" };
+    outcome = { ok: false, why: result.isError ? "returned HTTP 200 with an isError result, not a 403" : "SUCCEEDED without content:write" };
   } catch (err) {
     const answer = seen.at(-1);
     const refused = answer?.status === 403 && (/insufficient_scope/i.test(answer.challenge) || /insufficient_scope/i.test(String(err?.message)));

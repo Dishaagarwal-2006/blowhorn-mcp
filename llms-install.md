@@ -32,7 +32,7 @@ secrets.
 
 Restart Cline (or reload the editor window). When Cline asks you to sign in
 to Blowhorn, do that. The `blowhorn` server should show as connected in
-Cline's MCP Servers view, with its tools listed. The hosted server is
+Cline's MCP Servers view, with its tools listed. The hosted server has
 seven read tools, `getConnections`, `getEvents`, `getContentItem`,
 `listContentItems`, `listSchedules`, `getScheduleById` and
 `getPlatformSessions`, and two write tools, `insertContentItem` and
