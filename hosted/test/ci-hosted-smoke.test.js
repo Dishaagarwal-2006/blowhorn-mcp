@@ -356,14 +356,31 @@ test("runHostedSmokeLogin exits 0 when staging signed-in passes with the staging
   assert.ok(!lines.some((l) => /release is failed/.test(l)));
 });
 
-test("loadTestAccount reports why the staging lookup failed instead of treating it as unset", async () => {
+test("loadTestAccount leaves staging unset without touching the sheet when production is in the environment", async () => {
+  let fetches = 0;
   const account = await loadTestAccount({
     env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
-    fetchImpl: async () => { throw new Error("no network"); },
+    fetchImpl: async () => { fetches += 1; throw new Error("no network"); },
   });
   assert.equal(account.password, "from-env");
   assert.equal(account.stagingPassword, undefined);
-  assert.ok(account.stagingError);
+  assert.equal(account.stagingError, undefined);
+  assert.equal(fetches, 0);
+});
+
+test("runHostedSmokeLogin skips unprovisioned staging with the real account loader and a CI-style environment", async () => {
+  const lines = [];
+  const code = await runHostedSmokeLogin({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env", BLOWHORN_MCP_TEST_PASSWORD_STAGING: "" },
+    deployments: [{ name: "staging", publicOrigin: "https://mcp-staging.example.test" }],
+    smoke: async () => ({
+      code: 0,
+      results: [{ name: "user-token", status: "skip", detail: "BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset (staging test account not provisioned)" }],
+    }),
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 0);
+  assert.ok(lines.some((l) => l.includes(STAGING_ACCOUNT_UNPROVISIONED)));
 });
 
 test("runHostedSmokeLogin fails, not skips, when the staging secret could not be read", async () => {
@@ -379,7 +396,7 @@ test("runHostedSmokeLogin fails, not skips, when the staging secret could not be
   assert.ok(lines.some((l) => /staging secret could not be read from the Secrets spreadsheet: boom/.test(l)));
 });
 
-test("loadTestAccount reads the staging secret from the sheet when only production is in the environment", async () => {
+test("loadTestAccount reads the staging secret from the sheet when production also comes from the sheet", async () => {
   const adc = JSON.stringify({
     type: "authorized_user",
     client_id: "client",
@@ -406,13 +423,13 @@ test("loadTestAccount reads the staging secret from the sheet when only producti
     throw new Error(`unexpected url ${url}`);
   };
   const account = await loadTestAccount({
-    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
+    env: {},
     fetchImpl,
     readFile: () => adc,
     adcPath: "/dev/null",
   });
-  assert.equal(account.source, "env");
-  assert.equal(account.password, "from-env");
+  assert.equal(account.source, "sheet");
+  assert.equal(account.password, "prod-sheet");
   assert.equal(account.stagingSource, "sheet");
   assert.equal(account.stagingPassword, "staging-sheet");
 });

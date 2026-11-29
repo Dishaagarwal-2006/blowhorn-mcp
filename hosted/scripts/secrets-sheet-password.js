@@ -128,8 +128,10 @@ async function loadSheetRows({ fetchImpl, readFile, adcPath }) {
 /**
  * Resolve the production (and, when present, staging) test password and
  * email. `source` is "env" or "sheet". `stagingSource` is "env", "sheet",
- * or undefined when the staging secret is not set. `stagingError` is the
- * redacted reason the sheet could not be read for the staging lookup. Never
+ * or undefined when the staging secret is not set. The sheet is consulted
+ * for staging only when production came from the sheet; with a production
+ * password in the environment, staging comes from the environment only.
+ * `stagingError` is the redacted reason the staging lookup failed. Never
  * includes a password in thrown messages.
  */
 export async function loadTestAccount({ env = process.env, fetchImpl = globalThis.fetch, readFile, adcPath } = {}) {
@@ -169,10 +171,9 @@ export async function loadTestAccount({ env = process.env, fetchImpl = globalThi
   if (stagingFromEnv) {
     stagingPassword = stagingFromEnv;
     stagingSource = "env";
-  } else {
+  } else if (source === "sheet") {
     try {
-      const loaded = await sheetRows();
-      const picked = pickSecretRow(loaded, STAGING_SECRET_NAME);
+      const picked = pickSecretRow(await sheetRows(), STAGING_SECRET_NAME);
       if (picked && picked.password) {
         stagingPassword = picked.password;
         stagingSource = "sheet";
