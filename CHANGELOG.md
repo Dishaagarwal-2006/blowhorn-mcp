@@ -5,12 +5,14 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+## 1.2.1
+
 - Launcher: route 2 (a recorded engine.json and no ~/.local/bin/blowhorn-mcp)
   starts that checkout's Rust `blowhorn mcp-server`, and a missing or older
   binary is a clear error. There is no `python -m` fallback on any route,
   including an older app bundle whose `blowhorn` has no `mcp-server`.
-  engine.json is read with the vendored EngineRecord schema's `checkout` field.
-
+  engine.json is read with the vendored EngineRecord schema's `checkout`
+  field (#90).
 - Release: `publish.yml` runs signed-in hosted smoke against production and
   staging after deploy, using repo secrets `BLOWHORN_MCP_TEST_PASSWORD` and
   `BLOWHORN_MCP_TEST_EMAIL` (sourced from the Secrets spreadsheet, never
@@ -21,7 +23,7 @@ launcher's, which every listing file follows.
   password or a red smoke fails the release. A manual `hosted-smoke.yml`
   workflow can run the same gate anytime. `make cut-release` waits for that
   workflow; local `make hosted-smoke-login` is optional. Procedure:
-  `.agents/skills/cut-release/SKILL.md`.
+  `.agents/skills/cut-release/SKILL.md` (#87, #90).
 
 ## 1.2.0
 
