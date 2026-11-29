@@ -5,23 +5,21 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
-- Smoke: the hosted tools/list is exact and schema-driven per Cloud
-  environment. `hosted/schemas/hosted-mcp-tools.json` records the contract and
-  the floors (production Cloud 1.0.397, staging 6560). At or above the floor
-  the smoke expects the six reads, `getPlatformSessions`, `insertContentItem`
-  and `updateContentItem` and nothing else; below it, the six reads with
-  `getPlatformSessions` optional. The version is read from Cloud's
-  `/api/system/version`, and a version that cannot be read fails the check.
-  The test-account sign-in also checks that a write tool is refused with
-  `403 insufficient_scope` without `content:write`. Docs and the listing
-  describe the seven reads and the two approval-gated writes.
+## 1.2.2
+
+- Docs and listings: the hosted server has seven read tools and two
+  approval-gated writes, `insertContentItem` and `updateContentItem`, which
+  need `content:write` and queue content for human approval. The hosted
+  smoke expects that exact nine-tool list at or above Cloud 1.0.397
+  (staging 6560), and checks that a write without that scope is refused
+  with `403 insufficient_scope` (#93).
 - Release: test-account sign-in is pinned per environment. Production Cloud
   uses `BLOWHORN_MCP_TEST_PASSWORD`. Staging (`https://mcp-staging.blowhorn.ai`)
   signs in at `https://staging-cloud.layer5.io` when
   `BLOWHORN_MCP_TEST_PASSWORD_STAGING` is set, and that signed-in path is
   then a hard gate. When the staging secret is unset, the step is a named
   skip (`staging test account not provisioned`) and does not fail the
-  release. No other authorization server host receives the password.
+  release. No other authorization server host receives the password (#92).
 
 ## 1.2.1
 
