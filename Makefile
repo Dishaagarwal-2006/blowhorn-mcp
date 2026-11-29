@@ -99,11 +99,12 @@ hosted-smoke: hosted/node_modules/@modelcontextprotocol/sdk/package.json
 ## read from the Secrets spreadsheet into the environment only. It is never
 ## written to disk or logged. CI runs this after deploy (repo secrets);
 ## locally it is optional. Production signed-in initialize and tools/list
-## are a hard gate. On staging, when the test account is pinned to
-## production Cloud, that signed-in step is a named skip (staging test
-## account not provisioned) and does not fail the release; every other
-## staging check stays a hard gate. A red smoke in CI fails the release;
-## do not recut.
+## are a hard gate. On staging, sign-in uses
+## BLOWHORN_MCP_TEST_PASSWORD_STAGING at https://staging-cloud.layer5.io.
+## When that secret is unset, the signed-in step is a named skip (staging
+## test account not provisioned) and does not fail the release; when it
+## is set, staging signed-in is a hard gate. Every other staging check
+## stays a hard gate. A red smoke in CI fails the release; do not recut.
 hosted-smoke-login: hosted/node_modules/@modelcontextprotocol/sdk/package.json
 	@node hosted/scripts/run-hosted-smoke-login.js
 

@@ -9,10 +9,11 @@
  * are not minted or stored. A failure means the release is failed and must
  * be fixed; do not recut a published version. CI runs this after deploy;
  * locally it is optional. Production signed-in initialize and tools/list
- * are a hard gate. On staging, when the test account is pinned to
- * production Cloud, that signed-in step is a named skip (staging test
- * account not provisioned) and does not fail the release; every other
- * staging check stays a hard gate.
+ * are a hard gate. On staging, sign-in uses BLOWHORN_MCP_TEST_PASSWORD_STAGING
+ * at https://staging-cloud.layer5.io. When that secret is unset, the
+ * signed-in step is a named skip (staging test account not provisioned)
+ * and does not fail the release; when it is set, staging signed-in is a
+ * hard gate. Every other staging check stays a hard gate.
  *
  *   make hosted-smoke-login
  *   node hosted/scripts/run-hosted-smoke-login.js
@@ -20,8 +21,8 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEPLOYMENTS } from "../src/proxy.js";
-import { run as runSmoke } from "./smoke-hosted.js";
-import { loadTestAccount, SECRET_NAME } from "./secrets-sheet-password.js";
+import { run as runSmoke, STAGING_ACCOUNT_UNPROVISIONED as SMOKE_STAGING_UNPROVISIONED } from "./smoke-hosted.js";
+import { loadTestAccount, SECRET_NAME, STAGING_SECRET_NAME } from "./secrets-sheet-password.js";
 
 const FAIL_HINT =
   "hosted smoke failed; the release is failed and must be fixed. Do not recut the published version. Re-run: make hosted-smoke-login";
@@ -35,16 +36,15 @@ export function signedInPassed(results) {
   return (results || []).some((r) => r.status === "pass" && /^user-token-(initialize|tools-list)$/.test(r.name));
 }
 
-/** Named skip when staging cannot run signed-in checks because the test account exists only on production Cloud. */
-export const STAGING_ACCOUNT_UNPROVISIONED = "staging test account not provisioned";
+/** Named skip when staging cannot run signed-in checks because BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset. */
+export const STAGING_ACCOUNT_UNPROVISIONED = SMOKE_STAGING_UNPROVISIONED;
 
-/** smoke-hosted.js skips user-token with this detail when the issuer is not production Cloud. */
-const PINNED_TO_PRODUCTION = /pinned to production Cloud/;
+const STAGING_UNPROVISIONED = /BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset|staging test account not provisioned/;
 
-/** True when the signed-in path was skipped because the test account is pinned to production Cloud. */
+/** True when the signed-in path was skipped because the staging test account is not provisioned. */
 export function stagingSignedInNotProvisioned(results) {
   return (results || []).some(
-    (r) => r.name === "user-token" && r.status === "skip" && PINNED_TO_PRODUCTION.test(r.detail || ""),
+    (r) => r.name === "user-token" && r.status === "skip" && STAGING_UNPROVISIONED.test(r.detail || ""),
   );
 }
 
@@ -63,12 +63,23 @@ export async function runHostedSmokeLogin({
     return 1;
   }
   write(`loaded test account from ${account.source} (password stays in the environment only)`);
+  if (account.stagingError) {
+    write(`staging secret could not be read from the Secrets spreadsheet: ${account.stagingError}`);
+    return 1;
+  }
+  if (account.stagingPassword) {
+    write(`loaded staging test account from ${account.stagingSource} (password stays in the environment only)`);
+  } else {
+    write(`${STAGING_SECRET_NAME} is unset; staging signed-in will be a named skip if the issuer is staging Cloud`);
+  }
 
   const childEnv = {
     ...env,
     BLOWHORN_MCP_TEST_EMAIL: account.email,
     BLOWHORN_MCP_TEST_PASSWORD: account.password,
   };
+  if (account.stagingPassword) childEnv.BLOWHORN_MCP_TEST_PASSWORD_STAGING = account.stagingPassword;
+  else delete childEnv.BLOWHORN_MCP_TEST_PASSWORD_STAGING;
   // Headless sign-in is the local gate. A leftover token would win over the
   // test account and skip that path; do not carry one unless the caller is
   // already in a token-only session we are not using here.
@@ -88,7 +99,11 @@ export async function runHostedSmokeLogin({
       continue;
     }
     if (signedInPassed(results)) continue;
-    if (deployment.name === "staging" && stagingSignedInNotProvisioned(results)) {
+    if (
+      deployment.name === "staging" &&
+      !account.stagingPassword &&
+      stagingSignedInNotProvisioned(results)
+    ) {
       write(`SKIP signed-in initialize and tools/list on ${base}: ${STAGING_ACCOUNT_UNPROVISIONED}`);
       continue;
     }

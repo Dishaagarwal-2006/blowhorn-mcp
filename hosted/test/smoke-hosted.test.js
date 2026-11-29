@@ -18,7 +18,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_BASE } from "../src/proxy.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
-import { CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, OPTIONAL_TOOLS, REDIRECT_URI, USER_AGENT, WRONG_AUDIENCE_RESOURCE, run } from "../scripts/smoke-hosted.js";
+import { CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, OPTIONAL_TOOLS, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, USER_AGENT, WRONG_AUDIENCE_RESOURCE, run } from "../scripts/smoke-hosted.js";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "smoke-hosted.js");
 const GOOD = "mcp-user-token-0123456789abcdef";
@@ -36,6 +36,11 @@ const CODE = "authorization-code-0123456789abcdef";
 const USER = "pkce-user-access-token-0123456789abcdef";
 const REFRESH = "pkce-refresh-token-0123456789abcdef";
 const ACCOUNT = { BLOWHORN_MCP_TEST_EMAIL: EMAIL, BLOWHORN_MCP_TEST_PASSWORD: PASSWORD };
+const STAGING_PASSWORD = "staging-account-password-0123456789";
+const STAGING_ACCOUNT = { BLOWHORN_MCP_TEST_EMAIL: EMAIL, BLOWHORN_MCP_TEST_PASSWORD_STAGING: STAGING_PASSWORD };
+const STAGING_CLOUD = "https://staging-cloud.layer5.io";
+const STAGING_ORIGIN = "https://mcp-staging.blowhorn.ai";
+
 const LOOPBACK_ORIGIN = new URL(REDIRECT_URI).origin;
 const NO_TOKENS = Object.fromEntries(Object.values(ENV_NAMES).flat().map((n) => [n, ""]));
 
@@ -224,6 +229,27 @@ async function production(t, options) {
     issuer: AUTHORIZATION_SERVER,
     issuerPath: new URL(AUTHORIZATION_SERVER).pathname.replace(/\/+$/, ""),
     registration: `${DEFAULT_BASE}/oauth2/register`,
+  };
+  mock.hosts = new Set();
+  mock.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    mock.hosts.add(url.origin);
+    if (url.origin === LOOPBACK_ORIGIN) return fetch(input, init);
+    return fetch(`${mock.origin}${url.pathname}${url.search}`, init);
+  };
+  return mock;
+}
+
+/** Staging Cloud URLs as the script builds them, served by the same mock rewrite. */
+async function stagingCloud(t, options) {
+  const mock = await mockOrigin(t, options);
+  mock.state.urls = {
+    origin: STAGING_CLOUD,
+    resource: `${STAGING_ORIGIN}/mcp`,
+    prm: `${STAGING_ORIGIN}${PRM_PATH}`,
+    issuer: STAGING_CLOUD,
+    issuerPath: new URL(STAGING_CLOUD).pathname.replace(/\/+$/, ""),
+    registration: `${STAGING_CLOUD}/oauth2/register`,
   };
   mock.hosts = new Set();
   mock.fetch = (input, init) => {
@@ -494,12 +520,12 @@ test("test account: a consent page that needs a browser, or a Cloudflare challen
   }
 });
 
-test("test account pinned to production Cloud: another authorization_endpoint origin, or a redirect off it, skips and never receives the password", async (t) => {
+test("test account issuer allowlist: an authorization_endpoint off the two Cloud issuers, or a redirect off the issuer, skips and never receives the password", async (t) => {
   const staging = await production(t, { authorizeAt: "https://staging.example/oauth2/auth" });
   const pinned = await smoke(staging, ACCOUNT);
   assert.strictEqual(pinned.code, 0, pinned.out);
   assert.strictEqual(pinned.status["user-token"], "skip", pinned.out);
-  assert.match(pinned.out, /SKIP user-token: test account sign-in skipped: the test account is pinned to production Cloud https:\/\/cloud\.blowhorn\.ai, and the authorization_endpoint is at https:\/\/staging\.example; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base/);
+  assert.match(pinned.out, /SKIP user-token: test account sign-in skipped: the authorization_endpoint is at https:\/\/staging\.example, which is not on the test-account issuer allowlist \(https:\/\/cloud\.blowhorn\.ai, https:\/\/staging-cloud\.layer5\.io\); SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base/);
   assert.ok(!staging.hosts.has("https://staging.example"), "nothing was sent to the other origin");
   assert.ok(!staging.seen.some((s) => s.path.startsWith("/api/auth") || s.path.endsWith("/oauth2/auth")), "no sign-in started");
   assert.strictEqual(staging.state.login, undefined);
@@ -512,4 +538,39 @@ test("test account pinned to production Cloud: another authorization_endpoint or
   assert.ok(!away.hosts.has("https://elsewhere.example"), "the redirect off the origin was not followed");
   assert.strictEqual(away.state.login, undefined, "the password was never submitted");
   for (const r of [pinned, off]) assert.ok(!r.out.includes(PASSWORD));
+});
+
+test("staging Cloud: a production-only password does not sign in; the skip names the unset staging secret and never sends the production password", async (t) => {
+  const mock = await stagingCloud(t, { consent: "form" });
+  const { code, status, out } = await smoke(mock, { ...ACCOUNT, SMOKE_HOSTED_BASE: STAGING_ORIGIN });
+  assert.strictEqual(code, 0, out);
+  assert.strictEqual(status["user-token"], "skip", out);
+  assert.match(out, new RegExp(`SKIP user-token: test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD_STAGING is unset \\(${STAGING_ACCOUNT_UNPROVISIONED}\\)`));
+  assert.strictEqual(mock.state.login, undefined, "the production password was never submitted");
+  assert.ok(!out.includes(PASSWORD));
+});
+
+test("staging Cloud: BLOWHORN_MCP_TEST_PASSWORD_STAGING signs in at staging-cloud.layer5.io, and the production password is not required", async (t) => {
+  const mock = await stagingCloud(t, { consent: "form" });
+  const { code, status, out } = await smoke(mock, { ...STAGING_ACCOUNT, SMOKE_HOSTED_BASE: STAGING_ORIGIN, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
+  assert.strictEqual(code, 0, out);
+  for (const name of ["user-login", "user-consent", "user-authorize", "user-token", "user-token-initialize", "user-token-tools-list", "user-token-tools-call"]) {
+    assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+  }
+  assert.match(out, /PASS user-token: POST https:\/\/staging-cloud\.layer5\.io\/oauth2\/token 200 token_type="bearer"/);
+  const login = mock.state.login;
+  assert.deepStrictEqual(Object.fromEntries(login.form), { identifier: EMAIL, password: STAGING_PASSWORD, method: "password", csrf_token: CSRF });
+  assert.ok(mock.hosts.has(STAGING_CLOUD));
+  assert.ok(!mock.hosts.has("https://cloud.blowhorn.ai"), "production Cloud was not contacted");
+  for (const secret of [STAGING_PASSWORD, CSRF, CSRF_COOKIE, SESSION, CODE, USER, REFRESH]) assert.ok(!out.includes(secret), `no secret in the output: ${secret.slice(0, 8)}`);
+});
+
+test("production Cloud does not use the staging password when the production password is unset", async (t) => {
+  const mock = await production(t, { consent: "form" });
+  const { code, status, out } = await smoke(mock, STAGING_ACCOUNT);
+  assert.strictEqual(code, 0, out);
+  assert.strictEqual(status["user-token"], "skip", out);
+  assert.match(out, /SKIP user-token: test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD is unset \(it needs both BLOWHORN_MCP_TEST_EMAIL and BLOWHORN_MCP_TEST_PASSWORD\)/);
+  assert.strictEqual(mock.state.login, undefined);
+  assert.ok(!out.includes(STAGING_PASSWORD));
 });

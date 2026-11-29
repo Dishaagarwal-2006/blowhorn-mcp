@@ -43,13 +43,15 @@ starts `.github/workflows/publish.yml`, and waits for it. The workflow:
    sign-in (`test+mcp@blowhorn.ai`). The password and email come from repo
    secrets `BLOWHORN_MCP_TEST_PASSWORD` and `BLOWHORN_MCP_TEST_EMAIL`,
    sourced from the Secrets spreadsheet and never printed. Production
-   signed-in initialize and tools/list are a hard gate. On staging, when
-   the test account is pinned to production Cloud, that signed-in step is
-   a named skip (`staging test account not provisioned`) and does not
-   fail the release; every other staging check stays a hard gate. A
-   missing password or a red smoke means the release is failed and must
-   be fixed; do not recut the published version. Audience and token
-   validation are unchanged.
+   signed-in initialize and tools/list are a hard gate. Staging sign-in
+   uses `BLOWHORN_MCP_TEST_PASSWORD_STAGING` at
+   `https://staging-cloud.layer5.io`: when the secret is unset, that
+   signed-in step is a named skip (`staging test account not
+   provisioned`) and does not fail the release; when it is set, staging
+   signed-in is a hard gate. Every other staging check stays a hard
+   gate. A missing production password or a red smoke means the release
+   is failed and must be fixed; do not recut the published version.
+   Audience and token validation are unchanged.
 
 The same smoke can be run anytime with the `hosted-smoke.yml`
 workflow_dispatch (default: both origins). Local `make hosted-smoke-login`
@@ -123,10 +125,16 @@ approve the `npm` environment before the publish job starts. Local
 Repo secrets the verify job and `hosted-smoke.yml` need (never print them,
 never commit them):
 
-- `BLOWHORN_MCP_TEST_PASSWORD`: the test account password, sourced from
-  the Secrets spreadsheet (secret name `BLOWHORN_MCP_TEST_PASSWORD`).
-  Required. A missing secret fails the release; the signed-in path is
-  not skipped.
+- `BLOWHORN_MCP_TEST_PASSWORD`: the test account password for production
+  Cloud, sourced from the Secrets spreadsheet (secret name
+  `BLOWHORN_MCP_TEST_PASSWORD`). Required. A missing secret fails the
+  release; the production signed-in path is not skipped.
+- `BLOWHORN_MCP_TEST_PASSWORD_STAGING`: the test account password for
+  staging Cloud (`https://staging-cloud.layer5.io`), sourced from the
+  Secrets spreadsheet (secret name `BLOWHORN_MCP_TEST_PASSWORD_STAGING`).
+  When unset, staging signed-in is a named skip (`staging test account
+  not provisioned`) and does not fail the release. When set, staging
+  signed-in is a hard gate.
 - `BLOWHORN_MCP_TEST_EMAIL`: the test account email
   (`test+mcp@blowhorn.ai`). When unset, the smoke script uses that
   default email.

@@ -9,11 +9,13 @@ name: Publish, deploy and verify
 # account's headless sign-in. The password and email come from repo secrets
 # BLOWHORN_MCP_TEST_PASSWORD and BLOWHORN_MCP_TEST_EMAIL (sourced from the
 # Secrets spreadsheet, never printed). Production signed-in initialize and
-# tools/list are a hard gate. On staging, when the test account is pinned
-# to production Cloud, that signed-in step is a named skip (staging test
-# account not provisioned) and does not fail the release; every other
-# staging check stays a hard gate. A missing password or a red smoke
-# fails the release; do not recut the published version. This workflow never
+# tools/list are a hard gate. Staging sign-in uses
+# BLOWHORN_MCP_TEST_PASSWORD_STAGING at https://staging-cloud.layer5.io:
+# unset, that step is a named skip (staging test account not provisioned)
+# and does not fail the release; when set, staging signed-in is a hard
+# gate. Every other staging check stays a hard gate. A missing production
+# password or a red smoke fails the release; do not recut the published
+# version. This workflow never
 # cuts a desktop DMG and never triggers a Cloud or schemas release; it only
 # verifies Cloud against min_cloud_version.
 
@@ -223,11 +225,12 @@ jobs:
   # the floor (no secret), then run signed-in hosted smoke against
   # production and staging. The test account password and email come from
   # repo secrets; they are never printed. smoke-hosted.js also redacts
-  # tokens. Production signed-in is a hard gate; staging signed-in is a
-  # named skip (staging test account not provisioned) while the test
-  # account is pinned to production Cloud. Every other staging check stays
-  # a hard gate. A missing password or a red smoke fails this job.
-  # tools/call is skipped when SMOKE_HOSTED_ORGANIZATION_ID is unset.
+  # tokens. Production signed-in is a hard gate. Staging signed-in uses
+  # BLOWHORN_MCP_TEST_PASSWORD_STAGING: unset is a named skip (staging
+  # test account not provisioned); when set, staging signed-in is a hard
+  # gate. Every other staging check stays a hard gate. A missing
+  # production password or a red smoke fails this job. tools/call is
+  # skipped when SMOKE_HOSTED_ORGANIZATION_ID is unset.
   verify:
     name: Verify Cloud and hosted smoke
     needs: hosted
@@ -252,6 +255,7 @@ jobs:
         env:
           BLOWHORN_MCP_TEST_EMAIL: ${{ secrets.BLOWHORN_MCP_TEST_EMAIL }}
           BLOWHORN_MCP_TEST_PASSWORD: ${{ secrets.BLOWHORN_MCP_TEST_PASSWORD }}
+          BLOWHORN_MCP_TEST_PASSWORD_STAGING: ${{ secrets.BLOWHORN_MCP_TEST_PASSWORD_STAGING }}
           SMOKE_HOSTED_ORGANIZATION_ID: ${{ secrets.SMOKE_HOSTED_ORGANIZATION_ID }}
         run: |
           if [ -z "$BLOWHORN_MCP_TEST_PASSWORD" ]; then

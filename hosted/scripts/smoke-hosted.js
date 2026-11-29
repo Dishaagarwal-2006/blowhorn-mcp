@@ -70,7 +70,30 @@ export const ENV_NAMES = Object.freeze({
   organization: ["SMOKE_HOSTED_ORGANIZATION_ID", "BLOWHORN_CLOUD_ORGANIZATION"],
   testEmail: ["BLOWHORN_MCP_TEST_EMAIL"],
   testPassword: ["BLOWHORN_MCP_TEST_PASSWORD"],
+  testPasswordStaging: ["BLOWHORN_MCP_TEST_PASSWORD_STAGING"],
 });
+
+/** Issuers the test account may sign in at, and the password env each one uses. No other host receives the password. Loopback http origins (the mock tests) use BLOWHORN_MCP_TEST_PASSWORD. */
+export const TEST_ACCOUNT_ISSUERS = Object.freeze({
+  "https://cloud.blowhorn.ai": "BLOWHORN_MCP_TEST_PASSWORD",
+  "https://staging-cloud.layer5.io": "BLOWHORN_MCP_TEST_PASSWORD_STAGING",
+});
+
+/** The allowlist entry for this authorization server origin, or null when the password must not be sent there. */
+export function testAccountIssuer(origin) {
+  if (origin && TEST_ACCOUNT_ISSUERS[origin]) return { origin, passwordEnv: TEST_ACCOUNT_ISSUERS[origin] };
+  try {
+    const url = new URL(origin);
+    if (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+      return { origin, passwordEnv: "BLOWHORN_MCP_TEST_PASSWORD", loopback: true };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export const STAGING_ACCOUNT_UNPROVISIONED = "staging test account not provisioned";
 
 function fromEnv(env, key) {
   for (const name of ENV_NAMES[key]) if (env[name]) return { name, value: env[name] };
@@ -362,10 +385,14 @@ const LOOPBACK = new URL(REDIRECT_URI);
 
 const base64url = (buf) => Buffer.from(buf).toString("base64url");
 
-/** Production Cloud, or a loopback http origin (the mock tests): the only places the test account is sent. */
+/** True when the test account may be sent to this authorization server origin. */
 function testAccountOrigin(origin) {
-  const url = new URL(origin);
-  return origin === DEFAULT_BASE || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
+  return testAccountIssuer(origin) != null;
+}
+
+function allowlistSkipDetail(origin, tokens) {
+  const allowed = Object.keys(TEST_ACCOUNT_ISSUERS).join(", ");
+  return `test account sign-in skipped: the authorization_endpoint is at ${origin}, which is not on the test-account issuer allowlist (${allowed}); ${tokens} can still check this base`;
 }
 
 /** Where to send a person to finish what the smoke could not do headlessly. */
@@ -722,7 +749,7 @@ export async function obtainUserToken(ctx, as, clientId, email, password, { reso
   }
   const origin = new URL(as.authorization_endpoint).origin;
   if (!testAccountOrigin(origin)) {
-    report.skip("user-token", `test account sign-in skipped: the test account is pinned to production Cloud ${DEFAULT_BASE}, and the authorization_endpoint is at ${origin}; ${ENV_NAMES.mcpToken.join(" or ")} can still check this base`);
+    report.skip("user-token", allowlistSkipDetail(origin, ENV_NAMES.mcpToken.join(" or ")));
     return undefined;
   }
   const verifier = base64url(randomBytes(32));
@@ -924,8 +951,9 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   const cloudToken = fromEnv(env, "cloudToken");
   const wrongAud = fromEnv(env, "wrongAudToken");
   const email = fromEnv(env, "testEmail");
-  const password = fromEnv(env, "testPassword");
-  const secrets = new Set([mcpToken, cloudToken, wrongAud, password].filter(Boolean).map((t) => t.value));
+  const productionPassword = fromEnv(env, "testPassword");
+  const stagingPassword = fromEnv(env, "testPasswordStaging");
+  const secrets = new Set([mcpToken, cloudToken, wrongAud, productionPassword, stagingPassword].filter(Boolean).map((t) => t.value));
   const report = new Report(write, secrets);
   const ctx = { base, env, fetch: smokeFetch(fetchImpl), report, secrets, now };
 
@@ -951,12 +979,22 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   } else {
     report.skip("mcp-token", `MCP OAuth token path skipped: ${ENV_NAMES.mcpToken.join(" and ")} are unset (need a user token bound to aud ${base}/mcp)`);
   }
-  const account = ENV_NAMES.testEmail.concat(ENV_NAMES.testPassword);
+  const issuerOrigin = as?.authorization_endpoint ? new URL(as.authorization_endpoint).origin : undefined;
+  const pin = issuerOrigin ? testAccountIssuer(issuerOrigin) : null;
+  const password = pin?.passwordEnv && env[pin.passwordEnv] ? { name: pin.passwordEnv, value: env[pin.passwordEnv] } : undefined;
   let userToken;
   if (mcpToken) report.skip("user-token", `test account sign-in not used: ${mcpToken.name} is set`);
-  else if (!email || !password) {
-    const unset = account.filter((n) => !env[n]);
-    report.skip("user-token", `test account sign-in skipped: ${unset.join(" and ")} ${unset.length > 1 ? "are" : "is"} unset (it needs both ${account.join(" and ")})`);
+  else if (!pin) {
+    report.skip("user-token", issuerOrigin
+      ? allowlistSkipDetail(issuerOrigin, ENV_NAMES.mcpToken.join(" or "))
+      : "test account sign-in skipped: the authorization server metadata has no authorization_endpoint");
+  } else if (!email || !password) {
+    const needed = [ENV_NAMES.testEmail[0], pin.passwordEnv];
+    const unset = needed.filter((n) => !env[n]);
+    const unprovisioned = pin.passwordEnv === "BLOWHORN_MCP_TEST_PASSWORD_STAGING" && !password
+      ? ` (${STAGING_ACCOUNT_UNPROVISIONED})`
+      : ` (it needs both ${needed.join(" and ")})`;
+    report.skip("user-token", `test account sign-in skipped: ${unset.join(" and ")} ${unset.length > 1 ? "are" : "is"} unset${unprovisioned}`);
   } else if (!registered) report.skip("user-token", "test account sign-in skipped: no client_id, the dcr check failed");
   else {
     userToken = await step("user-token", () => obtainUserToken(ctx, as, registered.clientId, email, password));
@@ -995,8 +1033,9 @@ servers and registers one OAuth client named "${CLIENT_NAME_PREFIX} <UTC time>".
   BLOWHORN_CLOUD_TOKEN           legacy Cloud API token, checked as its own path
   SMOKE_HOSTED_WRONG_AUD_TOKEN   a token for another audience, must be refused
   SMOKE_HOSTED_ORGANIZATION_ID   organizationId for the read tools/call (or BLOWHORN_CLOUD_ORGANIZATION)
-  BLOWHORN_MCP_TEST_EMAIL        test account email: with the password and no MCP token,
-  BLOWHORN_MCP_TEST_PASSWORD     sign in headlessly (authorization code + PKCE) for a user token
+  BLOWHORN_MCP_TEST_EMAIL        test account email: with the matching password and no MCP token,
+  BLOWHORN_MCP_TEST_PASSWORD     sign in at https://cloud.blowhorn.ai (authorization code + PKCE)
+  BLOWHORN_MCP_TEST_PASSWORD_STAGING  sign in at https://staging-cloud.layer5.io; unset is a named skip
 
 Signed-in checks are skipped when their token (or the test account) is unset,
 or when a step needs a person, such as email verification. Exits 1 on any failure.`;

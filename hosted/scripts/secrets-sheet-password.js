@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 /*
- * Load BLOWHORN_MCP_TEST_PASSWORD for the hosted-smoke test account into
- * memory. Prefer a password already in the environment. Otherwise read the
- * named row from the shared Secrets spreadsheet (tab "secrets", column
- * "Secret Name") using Application Default Credentials. The value is never
- * written to disk and must not be printed or logged. Callers keep it in the
- * environment of the smoke child only.
+ * Load BLOWHORN_MCP_TEST_PASSWORD (production Cloud) and, when present,
+ * BLOWHORN_MCP_TEST_PASSWORD_STAGING (staging Cloud) for the hosted-smoke
+ * test account into memory. Prefer a password already in the environment.
+ * Otherwise read the named rows from the shared Secrets spreadsheet (tab
+ * "secrets", column "Secret Name") using Application Default Credentials.
+ * A missing staging row is not an error: staging signed-in stays a named
+ * skip until that secret exists. Values are never written to disk and must
+ * not be printed or logged. Callers keep them in the environment of the
+ * smoke child only.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -15,6 +18,7 @@ import path from "node:path";
 export const SECRETS_SPREADSHEET_ID = "1J5fvJPciuGpzMGBvaomx87QLKqP3fzlPmyneRavDT2M";
 export const SECRETS_TAB = "secrets";
 export const SECRET_NAME = "BLOWHORN_MCP_TEST_PASSWORD";
+export const STAGING_SECRET_NAME = "BLOWHORN_MCP_TEST_PASSWORD_STAGING";
 export const DEFAULT_TEST_EMAIL = "test+mcp@blowhorn.ai";
 export const TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const SHEETS_VALUES_URL = `https://sheets.googleapis.com/v4/spreadsheets/${SECRETS_SPREADSHEET_ID}/values/${encodeURIComponent(`${SECRETS_TAB}!A:G`)}`;
@@ -116,38 +120,68 @@ async function fetchSheetRows({ token, fetchImpl = globalThis.fetch } = {}) {
   return payload.values || [];
 }
 
+async function loadSheetRows({ fetchImpl, readFile, adcPath }) {
+  const token = await accessTokenFromAdc({ adcPath, fetchImpl, readFile });
+  return fetchSheetRows({ token, fetchImpl });
+}
+
 /**
- * Resolve the test password and email. `source` is "env" or "sheet".
- * Never includes the password in thrown messages.
+ * Resolve the production (and, when present, staging) test password and
+ * email. `source` is "env" or "sheet". `stagingSource` is "env", "sheet",
+ * or undefined when the staging secret is not set. The sheet is consulted
+ * for staging only when production came from the sheet; with a production
+ * password in the environment, staging comes from the environment only.
+ * `stagingError` is the redacted reason the staging lookup failed. Never
+ * includes a password in thrown messages.
  */
 export async function loadTestAccount({ env = process.env, fetchImpl = globalThis.fetch, readFile, adcPath } = {}) {
   const emailFromEnv = env.BLOWHORN_MCP_TEST_EMAIL && String(env.BLOWHORN_MCP_TEST_EMAIL).trim();
-  if (env.BLOWHORN_MCP_TEST_PASSWORD) {
-    return {
-      password: String(env.BLOWHORN_MCP_TEST_PASSWORD),
-      email: emailFromEnv || DEFAULT_TEST_EMAIL,
-      source: "env",
-    };
-  }
-  let token;
-  try {
-    token = await accessTokenFromAdc({ adcPath, fetchImpl, readFile });
-  } catch (err) {
-    throw redact(err);
-  }
+  const productionFromEnv = env.BLOWHORN_MCP_TEST_PASSWORD ? String(env.BLOWHORN_MCP_TEST_PASSWORD) : "";
+  const stagingFromEnv = env.BLOWHORN_MCP_TEST_PASSWORD_STAGING ? String(env.BLOWHORN_MCP_TEST_PASSWORD_STAGING) : "";
+
   let rows;
-  try {
-    rows = await fetchSheetRows({ token, fetchImpl });
-  } catch (err) {
-    throw redact(err);
+  async function sheetRows() {
+    if (rows) return rows;
+    rows = await loadSheetRows({ fetchImpl, readFile, adcPath });
+    return rows;
   }
-  const picked = pickSecretRow(rows, SECRET_NAME);
-  if (!picked || !picked.password) {
-    throw new Error(`Secrets spreadsheet has no ${SECRET_NAME} row with a Secret value`);
+
+  let password, email, source;
+  if (productionFromEnv) {
+    password = productionFromEnv;
+    email = emailFromEnv || DEFAULT_TEST_EMAIL;
+    source = "env";
+  } else {
+    let loaded;
+    try {
+      loaded = await sheetRows();
+    } catch (err) {
+      throw redact(err);
+    }
+    const picked = pickSecretRow(loaded, SECRET_NAME);
+    if (!picked || !picked.password) {
+      throw new Error(`Secrets spreadsheet has no ${SECRET_NAME} row with a Secret value`);
+    }
+    password = picked.password;
+    email = emailFromEnv || picked.email || DEFAULT_TEST_EMAIL;
+    source = "sheet";
   }
-  return {
-    password: picked.password,
-    email: emailFromEnv || picked.email || DEFAULT_TEST_EMAIL,
-    source: "sheet",
-  };
+
+  let stagingPassword, stagingSource, stagingError;
+  if (stagingFromEnv) {
+    stagingPassword = stagingFromEnv;
+    stagingSource = "env";
+  } else if (source === "sheet") {
+    try {
+      const picked = pickSecretRow(await sheetRows(), STAGING_SECRET_NAME);
+      if (picked && picked.password) {
+        stagingPassword = picked.password;
+        stagingSource = "sheet";
+      }
+    } catch (err) {
+      stagingError = redact(err).message;
+    }
+  }
+
+  return { password, email, source, stagingPassword, stagingSource, stagingError };
 }

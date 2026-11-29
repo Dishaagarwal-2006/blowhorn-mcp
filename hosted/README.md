@@ -664,7 +664,8 @@ any failure:
 | `BLOWHORN_CLOUD_TOKEN` | Legacy Cloud API token; runs `cloud-token-*` |
 | `SMOKE_HOSTED_WRONG_AUD_TOKEN` | A real token minted for another audience; runs `wrong-audience` |
 | `SMOKE_HOSTED_ORGANIZATION_ID` or `BLOWHORN_CLOUD_ORGANIZATION` | `organizationId` for the read `tools/call`; without it only the call is skipped |
-| `BLOWHORN_MCP_TEST_EMAIL` and `BLOWHORN_MCP_TEST_PASSWORD` | The test account (`test+mcp@blowhorn.ai`). With both set and no `SMOKE_HOSTED_TOKEN` or `BLOWHORN_MCP_TOKEN`, runs `user-*`; a provided MCP token wins |
+| `BLOWHORN_MCP_TEST_EMAIL` and `BLOWHORN_MCP_TEST_PASSWORD` | The test account (`test+mcp@blowhorn.ai`) for production Cloud (`https://cloud.blowhorn.ai`). With both set and no `SMOKE_HOSTED_TOKEN` or `BLOWHORN_MCP_TOKEN`, runs `user-*` at that issuer; a provided MCP token wins |
+| `BLOWHORN_MCP_TEST_PASSWORD_STAGING` | The same account on staging Cloud (`https://staging-cloud.layer5.io`). Unset, staging `user-*` is a named skip (`staging test account not provisioned`); when set, staging signed-in is a hard gate for `make hosted-smoke-login` |
 
 Tokens and the test account are read from the environment only. Each
 signed-in check whose input is unset is skipped with the variables it needs,
@@ -703,14 +704,17 @@ gets a user-bound token the way a native MCP client does, without a browser:
 
 Redirects are followed with the smoke User-Agent and never off the
 `authorization_endpoint`'s origin, except the loopback redirect. The test
-account is pinned to production Cloud: when the `authorization_endpoint` is
-neither on `https://cloud.blowhorn.ai` nor on a loopback `http` origin (the
-mock tests), `user-token` is skipped and the password is never sent, so
-staging and other bases are checked with `SMOKE_HOSTED_TOKEN` or
-`BLOWHORN_MCP_TOKEN` instead. `make hosted-smoke-login` keeps production
-signed-in initialize and tools/list as a hard gate. On staging, that skip
-is reported as `staging test account not provisioned` and does not fail
-the release; every other staging check stays a hard gate.
+account may sign in only at two issuers, plus a loopback `http` origin
+(the mock tests). Production uses `https://cloud.blowhorn.ai` with
+`BLOWHORN_MCP_TEST_PASSWORD`. Staging uses `https://staging-cloud.layer5.io`
+with `BLOWHORN_MCP_TEST_PASSWORD_STAGING`. Any other `authorization_endpoint`
+host is skipped and the password is never sent; those bases can still be
+checked with `SMOKE_HOSTED_TOKEN` or `BLOWHORN_MCP_TOKEN`. `make
+hosted-smoke-login` keeps production signed-in initialize and tools/list as
+a hard gate. On staging, when `BLOWHORN_MCP_TEST_PASSWORD_STAGING` is unset,
+that step is reported as `staging test account not provisioned` and does
+not fail the release; when the secret is set, staging signed-in is a hard
+gate. Every other staging check stays a hard gate.
 
 Steps that need a person are skipped, never passed, and the run still exits
 0 if everything else passed:

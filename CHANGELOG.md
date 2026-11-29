@@ -5,6 +5,14 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Release: test-account sign-in is pinned per environment. Production Cloud
+  uses `BLOWHORN_MCP_TEST_PASSWORD`. Staging (`https://mcp-staging.blowhorn.ai`)
+  signs in at `https://staging-cloud.layer5.io` when
+  `BLOWHORN_MCP_TEST_PASSWORD_STAGING` is set, and that signed-in path is
+  then a hard gate. When the staging secret is unset, the step is a named
+  skip (`staging test account not provisioned`) and does not fail the
+  release. No other authorization server host receives the password.
+
 ## 1.2.1
 
 - Launcher: route 2 (a recorded engine.json and no ~/.local/bin/blowhorn-mcp)
