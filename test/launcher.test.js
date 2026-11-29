@@ -102,7 +102,7 @@ test("engine.json: runs the recorded checkout's Rust blowhorn mcp-server", () =>
   const home = scratch();
   const checkout = checkoutWithFrontDoor();
   engineRecord(home, { version: 1, checkout, python: "/unused/python" });
-  const door = path.join(checkout, "engine", "rust", "target", "release", "blowhorn");
+  const door = path.join(fs.realpathSync(checkout), "engine", "rust", "target", "release", "blowhorn");
   const r = run(["--version"], { HOME: home }, "ping\n");
   assert.strictEqual(r.status, 6);
   assert.strictEqual(r.stdout, "argv:mcp-server --version\nBLOWHORN_MCP_CLI:unset\nping\n");
