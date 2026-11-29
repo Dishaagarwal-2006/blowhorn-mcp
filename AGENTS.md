@@ -63,10 +63,12 @@ Notes for coding agents working in this repo.
   from the local-only copy rules, never from the others.
 - **Cutting a release**: follow `.agents/skills/cut-release/SKILL.md`. The
   front door is `make cut-release MIN_CLOUD_VERSION=...` on master after the
-  bump PR merges. That one `publish.yml` run publishes npm and the MCP
-  Registry, deploys the hosted gateway to production and staging, verifies
-  Cloud's version and runs `make hosted-smoke`. Never cut a desktop DMG from
-  this repository, and never trigger a Cloud or schemas release from here.
+  bump PR merges. `publish.yml` publishes npm and the MCP Registry, deploys
+  the hosted gateway to production and staging, verifies Cloud's version,
+  and runs signed-in hosted smoke (test account repo secrets, never
+  printed). Local `make hosted-smoke-login` is optional. Never cut a desktop
+  DMG from this repository, and never trigger a Cloud or schemas release
+  from here.
 - **Tests** run behavior (execute scripts and the launcher, parse output);
   never grep source code.
 - **Project MCP server**: the repo root is the Claude Code plugin root, so

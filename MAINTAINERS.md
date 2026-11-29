@@ -37,9 +37,13 @@ exists, and it always includes the hosted deploy and verification:
 4. Deploy of the hosted gateway Worker to production and staging, each
    with `/healthz` and the deployment check.
 5. Verification that production Cloud's `/api/system/version` meets
-   `MIN_CLOUD_VERSION`, then `make hosted-smoke` (initialize and
-   `tools/list`) on both origins. The workflow verifies Cloud; it does
-   not trigger a Cloud or schemas release.
+   `MIN_CLOUD_VERSION`, then signed-in hosted smoke (`make
+   hosted-smoke-login`) on production and staging. The test account
+   password and email are repo secrets `BLOWHORN_MCP_TEST_PASSWORD` and
+   `BLOWHORN_MCP_TEST_EMAIL`, sourced from the Secrets spreadsheet and
+   never printed. A missing password or a red smoke fails the release.
+   The workflow verifies Cloud; it does not trigger a Cloud or schemas
+   release.
 
 The procedure an agent follows is `.agents/skills/cut-release/SKILL.md`.
 
@@ -125,10 +129,10 @@ can publish.
    `min_cloud_version`, and publishes with
    `npm publish --provenance --access public`, skipped when the version is
    already on npm. It then publishes `server.json` to the MCP Registry,
-   deploys both gateways, re-checks Cloud, and runs `make hosted-smoke` on
-   both origins. Repo secrets `SMOKE_HOSTED_TOKEN` and
-   `SMOKE_HOSTED_STAGING_TOKEN` must be set; they are never printed. Report
-   the release as the skill lists.
+   deploys both gateways, re-checks Cloud, and runs signed-in hosted
+   smoke on both origins. A red smoke means the release is failed and
+   must be fixed. Local `make hosted-smoke-login` is optional. Report the
+   release as the skill lists.
 
 ## MCP Registry
 
@@ -150,10 +154,12 @@ The workflow waits for npm to serve the new version (up to 10 minutes)
 before the registry publish, since the registry rejects a version npm does
 not serve yet.
 
-If the workflow's registry, deploy or verify step fails after npm succeeded,
-run `make publish MIN_CLOUD_VERSION=...` again for the same version. The
-workflow sees the version already on npm, skips the npm publish, and
-continues from the registry onward, including deploy and smoke.
+If the workflow's registry, deploy, Cloud-version or hosted-smoke step
+fails after npm succeeded, run `make publish MIN_CLOUD_VERSION=...` again
+for the same version. The workflow sees the version already on npm, skips
+the npm publish, and continues from the registry onward. A red smoke does
+not recut the version. The same smoke can also be run anytime with the
+`hosted-smoke.yml` workflow_dispatch.
 
 As a last resort, an owner of the `blowhorn-ai` GitHub org publishes by hand
 from the repo root:

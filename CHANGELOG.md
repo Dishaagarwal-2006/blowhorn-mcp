@@ -5,13 +5,13 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
-- Release: `make cut-release MIN_CLOUD_VERSION=...` is the front door. The
-  existing `publish.yml` run still publishes npm and the MCP Registry
-  (remote-only `server.json` accepted), and now also requires a production
-  Cloud version floor, then deploys both hosted gateways (already wired) and
-  runs `make hosted-smoke` on production and staging. The workflow verifies
-  Cloud; it does not trigger a Cloud or schemas release. Procedure:
-  `.agents/skills/cut-release/SKILL.md`.
+- Release: `publish.yml` runs signed-in hosted smoke against production and
+  staging after deploy, using repo secrets `BLOWHORN_MCP_TEST_PASSWORD` and
+  `BLOWHORN_MCP_TEST_EMAIL` (sourced from the Secrets spreadsheet, never
+  printed). A missing password or a red smoke fails the release. A manual
+  `hosted-smoke.yml` workflow can run the same gate anytime.
+  `make cut-release` waits for that workflow; local `make hosted-smoke-login`
+  is optional. Procedure: `.agents/skills/cut-release/SKILL.md`.
 
 ## 1.2.0
 

@@ -11,7 +11,7 @@ TAG     := v$(VERSION)
 REQUIRE_PLAIN_VERSION = @printf '%s' "$(VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$' || { echo "$@: version $(VERSION) in package.json is not plain X.Y.Z"; exit 1; }
 
 .PHONY: install generate check check-drift validate check-copy check-skill check-facts check-logo test check-pack schemas-refresh release publish \
-	cut-release check-cloud-version hosted-install hosted-check hosted-smoke hosted-schemas-refresh hosted-require-node hosted-deploy hosted-deploy-staging
+	cut-release check-cloud-version hosted-install hosted-check hosted-smoke hosted-smoke-login hosted-schemas-refresh hosted-require-node hosted-deploy hosted-deploy-staging
 
 ## install: dev tooling (Ajv) into tools/node_modules. The root package has
 ## "os": ["darwin"], which makes npm refuse any install at the root on other
@@ -93,6 +93,15 @@ hosted-check: hosted/node_modules/@modelcontextprotocol/sdk/package.json
 hosted-smoke: hosted/node_modules/@modelcontextprotocol/sdk/package.json
 	cd hosted && node scripts/smoke-hosted.js
 
+## hosted-smoke-login: live smoke against production and staging with the
+## test account's headless sign-in (test+mcp@blowhorn.ai). The password is
+## used from BLOWHORN_MCP_TEST_PASSWORD if it is already set, otherwise
+## read from the Secrets spreadsheet into the environment only. It is never
+## written to disk or logged. CI runs this after deploy (repo secrets);
+## locally it is optional. A red smoke in CI fails the release; do not recut.
+hosted-smoke-login: hosted/node_modules/@modelcontextprotocol/sdk/package.json
+	@node hosted/scripts/run-hosted-smoke-login.js
+
 ## hosted-schemas-refresh: re-download hosted/schemas/vendor/ at the pinned commit (network).
 ## blowhorn-ai/blowhorn is private: run it with GITHUB_TOKEN=$(gh auth token).
 hosted-schemas-refresh: hosted/node_modules/@modelcontextprotocol/sdk/package.json
@@ -129,7 +138,8 @@ hosted-deploy-staging: hosted-require-node
 ## check-cloud-version: compare live Cloud /api/system/version to MIN_CLOUD_VERSION
 ## (production, required). Pass MIN_STAGING_CLOUD_VERSION to also check staging.
 ## The URLs live in hosted/scripts/check-cloud-version.js. Network. Not part of
-## make check; the publish workflow runs this before npm and again before smoke.
+## make check; the publish workflow runs this before npm and again in the
+## verify job after deploy. No secret is required.
 check-cloud-version:
 	@test -n "$(MIN_CLOUD_VERSION)" || { echo "check-cloud-version: MIN_CLOUD_VERSION is required, e.g. 1.0.394"; exit 1; }
 	node hosted/scripts/check-cloud-version.js --kind production --min "$(MIN_CLOUD_VERSION)"
@@ -141,7 +151,7 @@ endif
 ## extensions gallery reads releases, and the tag must equal gemini-extension.json's version.
 ## Deploy and publish are not this target: run make cut-release, or make publish
 ## after this, so one publish.yml run does npm, the registry, the gateway
-## deploy and the Cloud plus hosted smoke verification.
+## deploy, the Cloud version floor, and signed-in hosted smoke.
 release: check
 	$(REQUIRE_PLAIN_VERSION)
 	@test -z "$$(git status --porcelain)" || { echo "release: the working tree is not clean"; exit 1; }
@@ -160,17 +170,23 @@ ifneq ($(filter publish cut-release,$(MAKECMDGOALS)),)
 endif
 
 ## publish: start publish.yml for $(VERSION) (needs the $(TAG) release).
-## That one workflow publishes npm and the MCP Registry, deploys the hosted
+## That workflow publishes npm and the MCP Registry, deploys the hosted
 ## gateway to production and staging, checks Cloud's version against
-## MIN_CLOUD_VERSION, and runs make hosted-smoke on both origins.
+## MIN_CLOUD_VERSION, and runs make hosted-smoke-login (test-account
+## headless sign-in; repo secrets BLOWHORN_MCP_TEST_PASSWORD and
+## BLOWHORN_MCP_TEST_EMAIL). A red smoke fails the release.
 ## MIN_CLOUD_VERSION is required. MIN_STAGING_CLOUD_VERSION is optional.
 publish:
 	$(REQUIRE_PLAIN_VERSION)
 	gh workflow run publish.yml --repo $(REPO) --ref master -f version=$(VERSION) -f min_cloud_version=$(MIN_CLOUD_VERSION) $(if $(strip $(MIN_STAGING_CLOUD_VERSION)),-f min_staging_cloud_version=$(MIN_STAGING_CLOUD_VERSION),)
 	@echo "publish: started; follow it with: gh run watch --repo $(REPO)"
 
-## cut-release: tag and create the GitHub release, then start the single
-## publish.yml run that publishes, deploys and verifies. This is the
-## front door for an MCP release. MIN_CLOUD_VERSION is required.
+## cut-release: tag and create the GitHub release, start publish.yml, and
+## wait for it (npm, registry, both deploys, Cloud floor, and hosted smoke).
+## Local make hosted-smoke-login is optional after that. A red CI smoke
+## means the release is failed and must be fixed; do not recut the published
+## version. MIN_CLOUD_VERSION is required.
 cut-release: release
-	$(MAKE) publish VERSION=$(VERSION) MIN_CLOUD_VERSION=$(MIN_CLOUD_VERSION) MIN_STAGING_CLOUD_VERSION=$(MIN_STAGING_CLOUD_VERSION)
+	@started=$$(date -u +%Y-%m-%dT%H:%M:%SZ); \
+	$(MAKE) publish VERSION=$(VERSION) MIN_CLOUD_VERSION=$(MIN_CLOUD_VERSION) MIN_STAGING_CLOUD_VERSION=$(MIN_STAGING_CLOUD_VERSION) && \
+	node hosted/scripts/wait-for-publish-workflow.js --repo $(REPO) --version $(VERSION) --since $$started

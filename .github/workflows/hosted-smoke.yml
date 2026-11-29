@@ -1,0 +1,66 @@
+name: Hosted smoke
+
+# Manually triggered live smoke of the hosted gateway. Runs initialize and
+# tools/list through production and staging with the test account's headless
+# sign-in. The password and email come from repo secrets
+# BLOWHORN_MCP_TEST_PASSWORD and BLOWHORN_MCP_TEST_EMAIL (sourced from the
+# Secrets spreadsheet, never printed). A missing password or a red smoke
+# fails the run. Does not publish, deploy, or check the Cloud version floor.
+# For a release, publish.yml runs the same gate after deploy.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which origin to smoke. both is the default and the release gate.
+        required: false
+        type: choice
+        default: both
+        options:
+          - both
+          - production
+          - staging
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Hosted smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hosted/.nvmrc
+          cache: npm
+          cache-dependency-path: hosted/package-lock.json
+      - run: make hosted-install
+      - name: Hosted smoke
+        env:
+          BLOWHORN_MCP_TEST_EMAIL: ${{ secrets.BLOWHORN_MCP_TEST_EMAIL }}
+          BLOWHORN_MCP_TEST_PASSWORD: ${{ secrets.BLOWHORN_MCP_TEST_PASSWORD }}
+          SMOKE_HOSTED_ORGANIZATION_ID: ${{ secrets.SMOKE_HOSTED_ORGANIZATION_ID }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [ -z "$BLOWHORN_MCP_TEST_PASSWORD" ]; then
+            echo "::error::repo secret BLOWHORN_MCP_TEST_PASSWORD is missing"
+            exit 1
+          fi
+          case "$TARGET" in
+            production)
+              make hosted-smoke
+              ;;
+            staging)
+              make hosted-smoke SMOKE_HOSTED_BASE=https://mcp-staging.blowhorn.ai
+              ;;
+            both|"")
+              make hosted-smoke-login
+              ;;
+            *)
+              echo "::error::unknown target '$TARGET'"
+              exit 1
+              ;;
+          esac

@@ -4,10 +4,14 @@ name: Publish, deploy and verify
 # (`make release` creates it). One run: npm (trusted publishing, OIDC, no
 # token stored), server.json to the MCP Registry (GitHub OIDC, remote-only
 # listings included), the hosted gateway deploy to production and staging
-# (healthz via hosted-deploy.yml), a Cloud version floor, and hosted-smoke
-# (initialize and tools/list) on both origins. This workflow never cuts a
-# desktop DMG and never triggers a Cloud or schemas release; it only verifies
-# Cloud against min_cloud_version.
+# (healthz via hosted-deploy.yml), a Cloud version floor (no secret), and
+# make hosted-smoke-login against production and staging with the test
+# account's headless sign-in. The password and email come from repo secrets
+# BLOWHORN_MCP_TEST_PASSWORD and BLOWHORN_MCP_TEST_EMAIL (sourced from the
+# Secrets spreadsheet, never printed). A missing password or a red smoke
+# fails the release; do not recut the published version. This workflow never
+# cuts a desktop DMG and never triggers a Cloud or schemas release; it only
+# verifies Cloud against min_cloud_version.
 
 on:
   workflow_dispatch:
@@ -212,11 +216,11 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
   # After both gateways deploy and pass healthz, confirm Cloud is still at
-  # the floor and run the signed-in live smoke (initialize and tools/list)
-  # against production and staging. Tokens come from repo secrets and are
-  # never printed; smoke-hosted.js also redacts them. A missing token fails
-  # this job: a release must not skip the signed-in path. tools/call is
-  # skipped when SMOKE_HOSTED_ORGANIZATION_ID is unset, and that is fine.
+  # the floor (no secret), then run signed-in hosted smoke against
+  # production and staging. The test account password and email come from
+  # repo secrets; they are never printed. smoke-hosted.js also redacts
+  # tokens. A missing password or a red smoke fails this job. tools/call
+  # is skipped when SMOKE_HOSTED_ORGANIZATION_ID is unset.
   verify:
     name: Verify Cloud and hosted smoke
     needs: hosted
@@ -237,24 +241,14 @@ jobs:
           MIN_CLOUD_VERSION: ${{ inputs.min_cloud_version }}
           MIN_STAGING_CLOUD_VERSION: ${{ inputs.min_staging_cloud_version }}
         run: make check-cloud-version MIN_CLOUD_VERSION="$MIN_CLOUD_VERSION" MIN_STAGING_CLOUD_VERSION="$MIN_STAGING_CLOUD_VERSION"
-      - name: Hosted smoke of production
+      - name: Hosted smoke of production and staging
         env:
-          SMOKE_HOSTED_TOKEN: ${{ secrets.SMOKE_HOSTED_TOKEN }}
+          BLOWHORN_MCP_TEST_EMAIL: ${{ secrets.BLOWHORN_MCP_TEST_EMAIL }}
+          BLOWHORN_MCP_TEST_PASSWORD: ${{ secrets.BLOWHORN_MCP_TEST_PASSWORD }}
           SMOKE_HOSTED_ORGANIZATION_ID: ${{ secrets.SMOKE_HOSTED_ORGANIZATION_ID }}
         run: |
-          if [ -z "$SMOKE_HOSTED_TOKEN" ]; then
-            echo "::error::repo secret SMOKE_HOSTED_TOKEN is missing; a release must run initialize and tools/list through the production origin"
+          if [ -z "$BLOWHORN_MCP_TEST_PASSWORD" ]; then
+            echo "::error::repo secret BLOWHORN_MCP_TEST_PASSWORD is missing; a release must run initialize and tools/list through production and staging with the test account"
             exit 1
           fi
-          make hosted-smoke
-      - name: Hosted smoke of staging
-        env:
-          SMOKE_HOSTED_BASE: https://mcp-staging.blowhorn.ai
-          SMOKE_HOSTED_TOKEN: ${{ secrets.SMOKE_HOSTED_STAGING_TOKEN }}
-          SMOKE_HOSTED_ORGANIZATION_ID: ${{ secrets.SMOKE_HOSTED_ORGANIZATION_ID }}
-        run: |
-          if [ -z "$SMOKE_HOSTED_TOKEN" ]; then
-            echo "::error::repo secret SMOKE_HOSTED_STAGING_TOKEN is missing; a release must run initialize and tools/list through the staging origin"
-            exit 1
-          fi
-          make hosted-smoke
+          make hosted-smoke-login
