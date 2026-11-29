@@ -39,6 +39,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { OAuthClientInformationFullSchema, OAuthMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { DEFAULT_BASE, DEPLOYMENTS, VERSION } from "../src/proxy.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
+import { defaultUrl } from "./check-cloud-version.js";
+import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, TOOLS_CONTRACT, WRITE_SCOPE, WRITE_TOOLS, expectedToolsForCloudVersion } from "./hosted-tools.js";
 
 const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PRM_SCHEMA = JSON.parse(readFileSync(path.join(HOSTED, "schemas", "protected-resource.schema.json"), "utf8"));
@@ -47,14 +49,14 @@ export const USER_AGENT = "blowhorn-verify/1.0";
 export const CLIENT_NAME_PREFIX = "blowhorn-mcp-hosted-smoke";
 export const REDIRECT_URI = "http://127.0.0.1:8976/oauth/callback";
 export const EXPECTED_PROTOCOL_VERSION = "2025-11-25";
-/** The read tools Cloud's /mcp serves. Missing or extra tools fail the check. */
-export const EXPECTED_TOOLS = Object.freeze(["listContentItems", "getContentItem", "getEvents", "getConnections", "listSchedules", "getScheduleById"]);
 /**
- * Read tools Cloud may add without the check failing: listed or not, both pass.
- * `getPlatformSessions` ("where is this social account signed in?") joins the
- * set when Cloud serves it. Anything else beyond EXPECTED_TOOLS still fails.
+ * The tools Cloud's /mcp serves below the U6 floor (before the write tools): the six reads, with
+ * getPlatformSessions optional. The live check does not use these; it uses
+ * expectedToolsForCloudVersion for the Cloud version it reads. Both come from
+ * schemas/hosted-mcp-tools.json.
  */
-export const OPTIONAL_TOOLS = Object.freeze(["getPlatformSessions"]);
+export const EXPECTED_TOOLS = BELOW_FLOOR_REQUIRED;
+export const OPTIONAL_TOOLS = BELOW_FLOOR_OPTIONAL;
 /** A resource that must not be accepted at https://mcp.blowhorn.ai/mcp. Used as the default wrong-audience mint. */
 export const WRONG_AUDIENCE_RESOURCE = "https://cloud.blowhorn.ai/mcp";
 /** Tried in order for the one read tools/call. */
@@ -863,9 +865,81 @@ function readCall(tools, organization) {
   return { skip: `none of ${READ_CALLS.join(", ")} can be called with only organizationId` };
 }
 
-/** initialize, tools/list and one read tools/call through the official SDK client with a static Bearer header. */
-export async function checkSignedIn(ctx, label, token) {
-  const { base, fetch, report, env } = ctx;
+/** The Cloud deployment (name, version URL) whose public origin is `base`, or whose cloudBase is the issuer's origin. */
+export function cloudEnvironment(base, issuerOrigin) {
+  const found = DEPLOYMENTS.find((d) => d.publicOrigin === base) ?? (issuerOrigin ? DEPLOYMENTS.find((d) => d.cloudBase === issuerOrigin) : undefined);
+  return found ? { kind: found.name, url: defaultUrl(found.name) } : undefined;
+}
+
+/** GET the Cloud version for ctx.cloud, once per run. Returns { raw } or { error }. */
+async function liveCloudVersion(ctx) {
+  if (!ctx.cloud) return { error: `${ctx.base} is not a deployment in schemas/deployments.json, so the Cloud version and the expected tools are unknown` };
+  ctx.cloud.version ??= (async () => {
+    try {
+      const res = await ctx.fetch(ctx.cloud.url, { redirect: "error", headers: { Accept: "application/json" } });
+      if (!res.ok) return { error: `GET ${ctx.cloud.url} returned HTTP ${res.status}` };
+      const doc = await res.json();
+      return typeof doc?.version === "string" && doc.version ? { raw: doc.version } : { error: `GET ${ctx.cloud.url} has no version string` };
+    } catch (err) {
+      return { error: `GET ${ctx.cloud.url} failed: ${err?.message ?? err}` };
+    }
+  })();
+  return ctx.cloud.version;
+}
+
+/** A value for each required property of a tool's input schema, so a call that must be refused is well formed. */
+function markedArguments(tool, organization) {
+  const props = tool.inputSchema?.properties ?? {};
+  const out = {};
+  for (const name of tool.inputSchema?.required ?? []) {
+    const type = props[name]?.type;
+    if (name === "organizationId") out[name] = organization?.value ?? "blowhorn-smoke-no-write";
+    else if (type === "object") out[name] = {};
+    else if (type === "array") out[name] = [];
+    else if (type === "number" || type === "integer") out[name] = 0;
+    else if (type === "boolean") out[name] = false;
+    else out[name] = "blowhorn-smoke-test-do-not-create";
+  }
+  return out;
+}
+
+/**
+ * The token has no content:write, so a write tool must be refused with RFC 6750 403
+ * insufficient_scope. Anything else, a success above all, fails.
+ */
+async function checkWriteScope(ctx, label, client, tools, seen) {
+  const { report, env } = ctx;
+  const name = `${label}-write-scope`;
+  const tool = tools.find((t) => t.name === WRITE_TOOLS[0]);
+  if (!tool) return report.fail(name, `${WRITE_TOOLS[0]} is not listed, so the write refusal cannot be checked`);
+  seen.length = 0;
+  let outcome;
+  try {
+    const result = await client.callTool({ name: tool.name, arguments: markedArguments(tool, fromEnv(env, "organization")) });
+    const text = JSON.stringify(result.content ?? []);
+    outcome = result.isError && /insufficient_scope/.test(text) ? { ok: true } : { ok: false, why: result.isError ? "returned isError without insufficient_scope" : "SUCCEEDED without content:write" };
+  } catch (err) {
+    const answer = seen.at(-1);
+    const refused = answer?.status === 403 && (/insufficient_scope/i.test(answer.challenge) || /insufficient_scope/i.test(String(err?.message)));
+    outcome = refused ? { ok: true } : { ok: false, why: `failed: HTTP ${answer?.status ?? "(none)"} ${String(err?.message ?? err).slice(0, 160)}` };
+  }
+  if (outcome.ok) report.pass(name, `tools/call ${tool.name} without ${WRITE_SCOPE} refused with 403 insufficient_scope`);
+  else report.fail(name, `tools/call ${tool.name} ${outcome.why} (expected 403 insufficient_scope)`);
+}
+
+/**
+ * initialize, tools/list and one read tools/call through the official SDK client with a static Bearer header.
+ * tools/list must equal the exact set for the live Cloud version. `withoutWriteScope` says the token was
+ * minted without content:write, so a write tool is also called and must be refused.
+ */
+export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false } = {}) {
+  const { base, report, env } = ctx;
+  const answers = [];
+  const fetch = async (input, init) => {
+    const res = await ctx.fetch(input, init);
+    if (typeof init?.body === "string" && init.body.includes('"tools/call"')) answers.push({ status: res.status, challenge: res.headers.get("WWW-Authenticate") ?? "" });
+    return res;
+  };
   const client = new Client({ name: CLIENT_NAME_PREFIX, version: VERSION });
   const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } }, fetch });
   try {
@@ -887,13 +961,29 @@ export async function checkSignedIn(ctx, label, token) {
       return;
     }
     const names = tools.map((t) => t.name);
-    const missing = EXPECTED_TOOLS.filter((n) => !names.includes(n));
-    const extra = names.filter((n) => !EXPECTED_TOOLS.includes(n) && !OPTIONAL_TOOLS.includes(n));
-    // A tool Cloud may add must carry the organization selector, as the others do: tenancy is Cloud's, chosen per call by the client.
-    const noSelector = tools.filter((t) => OPTIONAL_TOOLS.includes(t.name) && !t.inputSchema?.properties?.organizationId).map((t) => t.name);
+    const cloudVersion = await liveCloudVersion(ctx);
+    const expected = cloudVersion.error ? { error: cloudVersion.error } : expectedToolsForCloudVersion(ctx.cloud.kind, cloudVersion.raw);
     const detail = `tools/list 200 tools=${names.join(",")}`;
-    if (missing.length || extra.length || noSelector.length) report.fail(`${label}-tools-list`, `${detail} (${[missing.length && `missing ${missing.join(",")}`, extra.length && `extra ${extra.join(",")}`, noSelector.length && `no organizationId on ${noSelector.join(",")}`].filter(Boolean).join("; ")})`);
-    else report.pass(`${label}-tools-list`, detail);
+    if (expected.error) {
+      report.fail(`${label}-tools-list`, `${detail} (cannot tell which tools to expect: ${expected.error})`);
+      return;
+    }
+    const missing = expected.required.filter((n) => !names.includes(n));
+    const extra = names.filter((n) => !expected.required.includes(n) && !expected.optional.includes(n));
+    // Tools that take the organization selector must carry it: tenancy is Cloud's, chosen per call by the client.
+    const selected = (n) => expected.required.includes(n) || expected.optional.includes(n);
+    const mustSelect = expected.atFloor ? (n) => selected(n) && (n === "getPlatformSessions" || WRITE_TOOLS.includes(n)) : (n) => expected.optional.includes(n);
+    const noSelector = tools.filter((t) => mustSelect(t.name) && !t.inputSchema?.properties?.organizationId).map((t) => t.name);
+    const why = [missing.length && `missing ${missing.join(",")}`, extra.length && `extra ${extra.join(",")}`, noSelector.length && `no organizationId on ${noSelector.join(",")}`].filter(Boolean);
+    if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; Cloud ${ctx.cloud.kind} ${expected.version})`);
+    else report.pass(`${label}-tools-list`, `${detail} (Cloud ${ctx.cloud.kind} ${expected.version})`);
+
+    if (withoutWriteScope) {
+      if (expected.atFloor) await checkWriteScope(ctx, label, client, tools, answers);
+      else report.skip(`${label}-write-scope`, `Cloud ${ctx.cloud.kind} ${expected.version} is below the write-tool floor ${TOOLS_CONTRACT.floors[ctx.cloud.kind]}; no write tools to refuse`);
+    } else {
+      report.skip(`${label}-write-scope`, `this token's scopes are not known to be without ${WRITE_SCOPE}; only the test-account sign-in is checked`);
+    }
 
     const call = readCall(tools, fromEnv(env, "organization"));
     if (call.skip) {
@@ -972,6 +1062,7 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   await step("healthz", () => checkHealth(ctx));
   await step("mcp-401", () => checkUnauthenticated(ctx));
   const registered = await step("dcr", () => checkRegistration(ctx, as?.registration_endpoint));
+  ctx.cloud = cloudEnvironment(base, as?.authorization_endpoint ? new URL(as.authorization_endpoint).origin : undefined);
 
   if (mcpToken) {
     report.note(`MCP OAuth token path: ${mcpToken.name} (a user token whose audience should be ${base}/mcp)`);
@@ -998,7 +1089,7 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   } else if (!registered) report.skip("user-token", "test account sign-in skipped: no client_id, the dcr check failed");
   else {
     userToken = await step("user-token", () => obtainUserToken(ctx, as, registered.clientId, email, password));
-    if (userToken) await step("user-token-initialize", () => checkSignedIn(ctx, "user-token", userToken));
+    if (userToken) await step("user-token-initialize", () => checkSignedIn(ctx, "user-token", userToken, { withoutWriteScope: true }));
   }
   if (wrongAud) await step("wrong-audience", () => checkWrongAudience(ctx, wrongAud.value));
   else if (userToken) {

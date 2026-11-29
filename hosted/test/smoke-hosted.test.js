@@ -18,6 +18,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_BASE } from "../src/proxy.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
+import { WRITE_TOOLS, expectedToolsForCloudVersion } from "../scripts/hosted-tools.js";
 import { CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, OPTIONAL_TOOLS, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, USER_AGENT, WRONG_AUDIENCE_RESOURCE, run } from "../scripts/smoke-hosted.js";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "smoke-hosted.js");
@@ -40,6 +41,10 @@ const STAGING_PASSWORD = "staging-account-password-0123456789";
 const STAGING_ACCOUNT = { BLOWHORN_MCP_TEST_EMAIL: EMAIL, BLOWHORN_MCP_TEST_PASSWORD_STAGING: STAGING_PASSWORD };
 const STAGING_CLOUD = "https://staging-cloud.layer5.io";
 const STAGING_ORIGIN = "https://mcp-staging.blowhorn.ai";
+
+const U6_TOOLS = [...EXPECTED_TOOLS, "getPlatformSessions", "insertContentItem", "updateContentItem"];
+const PRE_U6 = { production: "production-v1.0.396", staging: "staging-6559" };
+const U6 = { production: "production-v1.0.397", staging: "staging-6560" };
 
 const LOOPBACK_ORIGIN = new URL(REDIRECT_URI).origin;
 const NO_TOKENS = Object.fromEntries(Object.values(ENV_NAMES).flat().map((n) => [n, ""]));
@@ -183,6 +188,12 @@ async function mockOrigin(t, options = {}) {
       case "GET /.well-known/oauth-authorization-server":
         if (options.asAppended) return json(404, { error: "not found" });
         return json(200, asDoc);
+      case "GET /api/system/version": {
+        // Cloud's version endpoint; pre-U6 unless a test says otherwise.
+        const kind = state.urls.origin === STAGING_CLOUD ? "staging" : "production";
+        if (options.versionStatus) return json(options.versionStatus, { error: "unavailable" });
+        return json(200, options.versionBody ?? { version: options.version ?? PRE_U6[kind] });
+      }
       case "GET /healthz":
         return json(200, { ok: true });
       case "POST /oauth2/register": {
@@ -206,6 +217,10 @@ async function mockOrigin(t, options = {}) {
         if (![GOOD, LEGACY, USER].some((t) => auth === `Bearer ${t}`)) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
         const body = text ? JSON.parse(text) : undefined;
         if (body?.method === "tools/call") state.calls.push(body.params);
+        // Without content:write a write tool is refused as Cloud refuses it, unless a test makes it succeed.
+        if (body?.method === "tools/call" && WRITE_TOOLS.includes(body.params?.name) && !options.writeSucceeds) {
+          return json(403, { error: "insufficient_scope" }, { "WWW-Authenticate": `Bearer error="insufficient_scope", scope="content:write", resource_metadata="${prm}"` });
+        }
         if (req.method === "GET") return json(405, {});
         return mcpAnswer(req, res, body, options.tools ?? EXPECTED_TOOLS);
       }
@@ -327,7 +342,7 @@ test("authorization server metadata: the RFC 8414 origin-root URL passes, and it
   assert.match(other.out, /FAIL as-metadata: .*issuer https:\/\/elsewhere\.example is not https:\/\/cloud\.blowhorn\.ai/);
 });
 
-test("with every token: SDK initialize at 2025-11-25, the six read tools, a read call, the legacy path labeled, wrong audience refused, no token printed", async (t) => {
+test("with every token: SDK initialize at 2025-11-25, the six read tools below the U6 floor, a read call, the legacy path labeled, wrong audience refused, no token printed", async (t) => {
   const mock = await production(t);
   const { code, status, out } = await smoke(mock, { SMOKE_HOSTED_TOKEN: GOOD, BLOWHORN_CLOUD_TOKEN: LEGACY, SMOKE_HOSTED_WRONG_AUD_TOKEN: WRONG, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
   assert.strictEqual(code, 0, out);
@@ -360,19 +375,19 @@ test("only the legacy token: that path runs and says the MCP OAuth path was skip
 test("an extra or missing tool fails tools/list", async (t) => {
   const { code, out } = await smoke(await production(t, { tools: [...EXPECTED_TOOLS.slice(1), "deleteEverything"] }), { BLOWHORN_MCP_TOKEN: GOOD });
   assert.strictEqual(code, 1);
-  assert.match(out, /FAIL mcp-token-tools-list: .*\(missing listContentItems; extra deleteEverything\)/);
+  assert.match(out, /FAIL mcp-token-tools-list: .*\(missing listContentItems; extra deleteEverything; Cloud production production-v1\.0\.396\)/);
 });
 
 test("a tool Cloud may add (getPlatformSessions) passes tools/list, listed or not, if it takes the organization selector; another extra still fails", async (t) => {
   const withIt = await smoke(await production(t, { tools: [...EXPECTED_TOOLS, ...OPTIONAL_TOOLS] }), { BLOWHORN_MCP_TOKEN: GOOD });
-  assert.match(withIt.out, new RegExp(`PASS mcp-token-tools-list: tools/list 200 tools=${[...EXPECTED_TOOLS, ...OPTIONAL_TOOLS].join(",")}\\n`));
+  assert.match(withIt.out, new RegExp(`PASS mcp-token-tools-list: tools/list 200 tools=${[...EXPECTED_TOOLS, ...OPTIONAL_TOOLS].join(",")} \\(Cloud production`));
   const without = await smoke(await production(t, { tools: [...EXPECTED_TOOLS] }), { BLOWHORN_MCP_TOKEN: GOOD });
-  assert.match(without.out, new RegExp(`PASS mcp-token-tools-list: tools/list 200 tools=${EXPECTED_TOOLS.join(",")}\\n`));
+  assert.match(without.out, new RegExp(`PASS mcp-token-tools-list: tools/list 200 tools=${EXPECTED_TOOLS.join(",")} \\(Cloud production`));
   const other = await smoke(await production(t, { tools: [...EXPECTED_TOOLS, ...OPTIONAL_TOOLS, "deleteEverything"] }), { BLOWHORN_MCP_TOKEN: GOOD });
-  assert.match(other.out, /FAIL mcp-token-tools-list: .*extra deleteEverything\)/);
+  assert.match(other.out, /FAIL mcp-token-tools-list: .*extra deleteEverything[;)]/);
   const bare = { name: "getPlatformSessions", inputSchema: { type: "object", properties: {} } };
   const noSelector = await smoke(await production(t, { tools: [...EXPECTED_TOOLS, bare] }), { BLOWHORN_MCP_TOKEN: GOOD });
-  assert.match(noSelector.out, /FAIL mcp-token-tools-list: .*\(no organizationId on getPlatformSessions\)/);
+  assert.match(noSelector.out, /FAIL mcp-token-tools-list: .*no organizationId on getPlatformSessions[;)]/);
 });
 
 test("registration secrets are never printed, and RFC 7592 cleanup runs when the answer offers it", async (t) => {
@@ -573,4 +588,91 @@ test("production Cloud does not use the staging password when the production pas
   assert.match(out, /SKIP user-token: test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD is unset \(it needs both BLOWHORN_MCP_TEST_EMAIL and BLOWHORN_MCP_TEST_PASSWORD\)/);
   assert.strictEqual(mock.state.login, undefined);
   assert.ok(!out.includes(STAGING_PASSWORD));
+});
+
+const SIGNED_IN = { BLOWHORN_MCP_TOKEN: GOOD };
+
+test("the contract file: the nine served tools, getUser and getFeaturesByOrganization recorded as not yet served and never required", () => {
+  const u6 = expectedToolsForCloudVersion("production", U6.production);
+  assert.deepStrictEqual([...u6.required].sort(), [...U6_TOOLS].sort());
+  assert.deepStrictEqual(u6.optional, []);
+  for (const name of ["getUser", "getFeaturesByOrganization"]) {
+    for (const v of [PRE_U6.production, U6.production]) {
+      const e = expectedToolsForCloudVersion("production", v);
+      assert.ok(![...e.required, ...e.optional].includes(name), `${name} is not required at ${v}`);
+    }
+  }
+  assert.deepStrictEqual(expectedToolsForCloudVersion("staging", "6560").required, expectedToolsForCloudVersion("production", "1.0.397").required);
+  assert.strictEqual(expectedToolsForCloudVersion("staging", "staging-6559").atFloor, false);
+  assert.ok(expectedToolsForCloudVersion("production", "garbage").error);
+  assert.ok(expectedToolsForCloudVersion("staging", undefined).error);
+});
+
+test("U6 production Cloud: exactly the nine tools pass, writes are refused without content:write, and a read still works", async (t) => {
+  const { code, out } = await smoke(await production(t, { version: U6.production, tools: U6_TOOLS }), SIGNED_IN);
+  assert.match(out, new RegExp(`PASS mcp-token-tools-list: tools/list 200 tools=${U6_TOOLS.join(",")} \\(Cloud production production-v1\\.0\\.397\\)`));
+  assert.strictEqual(code, 0, out);
+});
+
+test("U6 staging Cloud: the same nine tools pass at staging-6560", async (t) => {
+  const mock = await stagingCloud(t, { version: U6.staging, tools: U6_TOOLS });
+  const { out, status } = await smoke(mock, { ...STAGING_ACCOUNT, BLOWHORN_MCP_TOKEN: GOOD, SMOKE_HOSTED_BASE: STAGING_ORIGIN });
+  assert.strictEqual(status["mcp-token-tools-list"], "pass", out);
+  assert.match(out, /Cloud staging staging-6560/);
+});
+
+test("at the U6 floor a missing write tool or getPlatformSessions fails, and an unknown extra still fails", async (t) => {
+  for (const gone of ["insertContentItem", "updateContentItem", "getPlatformSessions"]) {
+    const { code, out } = await smoke(await production(t, { version: U6.production, tools: U6_TOOLS.filter((n) => n !== gone) }), SIGNED_IN);
+    assert.strictEqual(code, 1, gone);
+    assert.match(out, new RegExp(`FAIL mcp-token-tools-list: .*missing ${gone}[;)]`));
+  }
+  const extra = await smoke(await production(t, { version: U6.production, tools: [...U6_TOOLS, "deleteEverything"] }), SIGNED_IN);
+  assert.strictEqual(extra.code, 1);
+  assert.match(extra.out, /FAIL mcp-token-tools-list: .*extra deleteEverything/);
+  const bare = { name: "insertContentItem", inputSchema: { type: "object", properties: {} } };
+  const noSelector = await smoke(await production(t, { version: U6.production, tools: [...U6_TOOLS.filter((n) => n !== "insertContentItem"), bare] }), SIGNED_IN);
+  assert.match(noSelector.out, /FAIL mcp-token-tools-list: .*no organizationId on insertContentItem/);
+});
+
+test("below the U6 floor the write tools are extras and fail, on production and on staging", async (t) => {
+  const prod = await smoke(await production(t, { version: PRE_U6.production, tools: U6_TOOLS }), SIGNED_IN);
+  assert.strictEqual(prod.code, 1);
+  assert.match(prod.out, /FAIL mcp-token-tools-list: .*extra insertContentItem,updateContentItem/);
+  const stg = await smoke(await stagingCloud(t, { version: PRE_U6.staging, tools: U6_TOOLS }), { ...STAGING_ACCOUNT, BLOWHORN_MCP_TOKEN: GOOD, SMOKE_HOSTED_BASE: STAGING_ORIGIN });
+  assert.strictEqual(stg.status["mcp-token-tools-list"], "fail");
+  const ok = await smoke(await production(t, { version: PRE_U6.production, tools: [...EXPECTED_TOOLS] }), SIGNED_IN);
+  assert.strictEqual(ok.status["mcp-token-tools-list"], "pass");
+});
+
+test("a Cloud version that cannot be fetched or parsed fails tools/list instead of loosening it", async (t) => {
+  for (const options of [{ versionStatus: 503 }, { versionBody: {} }, { versionBody: { version: "not-a-version" } }, { versionBody: { version: "staging-6560" } }]) {
+    const { code, status, out } = await smoke(await production(t, { ...options, tools: U6_TOOLS }), SIGNED_IN);
+    assert.strictEqual(code, 1, JSON.stringify(options));
+    assert.strictEqual(status["mcp-token-tools-list"], "fail");
+    assert.match(out, /FAIL mcp-token-tools-list: .*cannot tell which tools to expect/);
+  }
+});
+
+test("the test-account token has no content:write: a write tool is refused with 403 insufficient_scope; a success fails hard; below the floor it is a named skip", async (t) => {
+  const account = { ...ACCOUNT, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" };
+  const refused = await smoke(await production(t, { version: U6.production, tools: U6_TOOLS }), account);
+  assert.strictEqual(refused.status["user-token-write-scope"], "pass", refused.out);
+  assert.match(refused.out, /PASS user-token-write-scope: tools\/call insertContentItem without content:write refused with 403 insufficient_scope/);
+  assert.strictEqual(refused.code, 0, refused.out);
+
+  const mock = await production(t, { version: U6.production, tools: U6_TOOLS, writeSucceeds: true });
+  const created = await smoke(mock, account);
+  assert.strictEqual(created.code, 1);
+  assert.match(created.out, /FAIL user-token-write-scope: tools\/call insertContentItem SUCCEEDED without content:write/);
+  assert.ok(mock.state.calls.every((c) => c.name !== "insertContentItem" || c.arguments.organizationId === "org-1"));
+
+  const below = await smoke(await production(t, { version: PRE_U6.production }), account);
+  assert.strictEqual(below.status["user-token-write-scope"], "skip");
+  assert.match(below.out, /SKIP user-token-write-scope: Cloud production production-v1\.0\.396 is below the write-tool floor 1\.0\.397/);
+  assert.ok(below.code === 0, below.out);
+
+  const token = await smoke(await production(t, { version: U6.production, tools: U6_TOOLS }), SIGNED_IN);
+  assert.strictEqual(token.status["mcp-token-write-scope"], "skip", "a supplied token's scopes are unknown, so no write is attempted");
+  assert.ok(!token.status["mcp-token-write-scope"] || token.code === 0);
 });

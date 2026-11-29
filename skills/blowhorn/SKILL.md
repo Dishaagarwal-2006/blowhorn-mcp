@@ -10,7 +10,7 @@ the hosted server at <https://mcp.blowhorn.ai/mcp>. The user signs in with a
 Blowhorn account through OAuth. The client registers itself, so there is no
 key to copy and no server to start.
 
-The hosted server is read-only today. It exposes six tools:
+The hosted server exposes seven read tools and two approval-gated write tools:
 
 | Tool | What it returns |
 |------|-----------------|
@@ -20,6 +20,9 @@ The hosted server is read-only today. It exposes six tools:
 | `listContentItems` | Content items. |
 | `listSchedules` | Schedules. |
 | `getScheduleById` | One schedule. |
+| `getPlatformSessions` | Where each social account is signed in (takes `organizationId`). |
+| `insertContentItem` | Queues new content for human approval. Needs `content:write`; sets `approved=false` and a pending request; never publishes. |
+| `updateContentItem` | Queues an edit for human approval. Needs `content:write` and `expectedFingerprint`; never approves or publishes. |
 
 ## How to work
 
