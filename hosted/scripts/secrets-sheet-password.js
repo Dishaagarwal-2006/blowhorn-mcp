@@ -120,11 +120,7 @@ async function fetchSheetRows({ token, fetchImpl = globalThis.fetch } = {}) {
   return payload.values || [];
 }
 
-/**
- * Resolve the test password and email. `source` is "env" or "sheet".
- * Never includes the password in thrown messages.
- */
-async function loadSheetRows({ env, fetchImpl, readFile, adcPath }) {
+async function loadSheetRows({ fetchImpl, readFile, adcPath }) {
   const token = await accessTokenFromAdc({ adcPath, fetchImpl, readFile });
   return fetchSheetRows({ token, fetchImpl });
 }
@@ -132,8 +128,9 @@ async function loadSheetRows({ env, fetchImpl, readFile, adcPath }) {
 /**
  * Resolve the production (and, when present, staging) test password and
  * email. `source` is "env" or "sheet". `stagingSource` is "env", "sheet",
- * or undefined when the staging secret is not set. Never includes a
- * password in thrown messages.
+ * or undefined when the staging secret is not set. `stagingError` is the
+ * redacted reason the sheet could not be read for the staging lookup. Never
+ * includes a password in thrown messages.
  */
 export async function loadTestAccount({ env = process.env, fetchImpl = globalThis.fetch, readFile, adcPath } = {}) {
   const emailFromEnv = env.BLOWHORN_MCP_TEST_EMAIL && String(env.BLOWHORN_MCP_TEST_EMAIL).trim();
@@ -143,7 +140,7 @@ export async function loadTestAccount({ env = process.env, fetchImpl = globalThi
   let rows;
   async function sheetRows() {
     if (rows) return rows;
-    rows = await loadSheetRows({ env, fetchImpl, readFile, adcPath });
+    rows = await loadSheetRows({ fetchImpl, readFile, adcPath });
     return rows;
   }
 
@@ -168,7 +165,7 @@ export async function loadTestAccount({ env = process.env, fetchImpl = globalThi
     source = "sheet";
   }
 
-  let stagingPassword, stagingSource;
+  let stagingPassword, stagingSource, stagingError;
   if (stagingFromEnv) {
     stagingPassword = stagingFromEnv;
     stagingSource = "env";
@@ -180,10 +177,10 @@ export async function loadTestAccount({ env = process.env, fetchImpl = globalThi
         stagingPassword = picked.password;
         stagingSource = "sheet";
       }
-    } catch {
-      // Production is already resolved. A missing staging secret is a named skip, not a load failure.
+    } catch (err) {
+      stagingError = redact(err).message;
     }
   }
 
-  return { password, email, source, stagingPassword, stagingSource };
+  return { password, email, source, stagingPassword, stagingSource, stagingError };
 }

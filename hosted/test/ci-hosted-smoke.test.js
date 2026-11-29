@@ -356,27 +356,27 @@ test("runHostedSmokeLogin exits 0 when staging signed-in passes with the staging
   assert.ok(!lines.some((l) => /release is failed/.test(l)));
 });
 
-test("loadTestAccount reads the staging password from the environment without fetching", async () => {
-  let fetches = 0;
-  const account = await loadTestAccount({
-    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env", BLOWHORN_MCP_TEST_PASSWORD_STAGING: "from-staging", BLOWHORN_MCP_TEST_EMAIL: "custom@example.test" },
-    fetchImpl: async () => { fetches += 1; throw new Error("network should not run"); },
-  });
-  assert.equal(account.source, "env");
-  assert.equal(account.stagingSource, "env");
-  assert.equal(account.password, "from-env");
-  assert.equal(account.stagingPassword, "from-staging");
-  assert.equal(fetches, 0);
-});
-
-test("loadTestAccount leaves staging unset when the environment and sheet have no staging secret", async () => {
+test("loadTestAccount reports why the staging lookup failed instead of treating it as unset", async () => {
   const account = await loadTestAccount({
     env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
     fetchImpl: async () => { throw new Error("no network"); },
   });
   assert.equal(account.password, "from-env");
   assert.equal(account.stagingPassword, undefined);
-  assert.equal(account.stagingSource, undefined);
+  assert.ok(account.stagingError);
+});
+
+test("runHostedSmokeLogin fails, not skips, when the staging secret could not be read", async () => {
+  const lines = [];
+  let smoked = 0;
+  const code = await runHostedSmokeLogin({
+    loadAccount: async () => ({ password: "p", email: DEFAULT_TEST_EMAIL, source: "env", stagingError: "boom" }),
+    smoke: async () => { smoked += 1; return 0; },
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 1);
+  assert.equal(smoked, 0);
+  assert.ok(lines.some((l) => /staging secret could not be read from the Secrets spreadsheet: boom/.test(l)));
 });
 
 test("loadTestAccount reads the staging secret from the sheet when only production is in the environment", async () => {

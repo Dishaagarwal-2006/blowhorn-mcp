@@ -63,6 +63,10 @@ export async function runHostedSmokeLogin({
     return 1;
   }
   write(`loaded test account from ${account.source} (password stays in the environment only)`);
+  if (account.stagingError) {
+    write(`staging secret could not be read from the Secrets spreadsheet: ${account.stagingError}`);
+    return 1;
+  }
   if (account.stagingPassword) {
     write(`loaded staging test account from ${account.stagingSource} (password stays in the environment only)`);
   } else {
