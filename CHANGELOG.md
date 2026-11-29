@@ -5,6 +5,14 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Release: `make cut-release MIN_CLOUD_VERSION=...` is the front door. The
+  existing `publish.yml` run still publishes npm and the MCP Registry
+  (remote-only `server.json` accepted), and now also requires a production
+  Cloud version floor, then deploys both hosted gateways (already wired) and
+  runs `make hosted-smoke` on production and staging. The workflow verifies
+  Cloud; it does not trigger a Cloud or schemas release. Procedure:
+  `.agents/skills/cut-release/SKILL.md`.
+
 ## 1.2.0
 
 - Launcher: serves MCP through the app bundle's own Rust `blowhorn mcp-server`

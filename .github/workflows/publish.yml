@@ -1,10 +1,13 @@
-name: Publish to npm and the MCP Registry
+name: Publish, deploy and verify
 
-# Started by `make publish` after `make release` created tag v<version>.
-# Publishes with provenance through npm trusted publishing (OIDC): npm trusts
-# this workflow file in the `npm` environment, so no token is stored. Then
-# publishes server.json to the MCP Registry with GitHub OIDC, then redeploys
-# the hosted gateway.
+# Started by `make publish` or `make cut-release` after tag v<version> exists
+# (`make release` creates it). One run: npm (trusted publishing, OIDC, no
+# token stored), server.json to the MCP Registry (GitHub OIDC, remote-only
+# listings included), the hosted gateway deploy to production and staging
+# (healthz via hosted-deploy.yml), a Cloud version floor, and hosted-smoke
+# (initialize and tools/list) on both origins. This workflow never cuts a
+# desktop DMG and never triggers a Cloud or schemas release; it only verifies
+# Cloud against min_cloud_version.
 
 on:
   workflow_dispatch:
@@ -13,6 +16,15 @@ on:
         description: Version to publish, plain X.Y.Z without the v (the tag v<version> must exist)
         required: true
         type: string
+      min_cloud_version:
+        description: Minimum production Cloud version (X.Y.Z or production-vX.Y.Z) that /api/system/version must meet before publish and smoke
+        required: true
+        type: string
+      min_staging_cloud_version:
+        description: Optional minimum staging Cloud version (N or staging-N). When set, staging Cloud is held to it too.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -85,6 +97,21 @@ jobs:
       # lifecycle script runs in this job.
       - run: make install
       - run: make check
+
+      # Refuse to publish npm or the registry when production Cloud is
+      # behind the floor the releaser passed. This does not trigger a Cloud
+      # release; bump Cloud first, then rerun. Staging is checked only when
+      # min_staging_cloud_version is set.
+      - name: Cloud version meets the minimum
+        env:
+          MIN_CLOUD_VERSION: ${{ inputs.min_cloud_version }}
+          MIN_STAGING_CLOUD_VERSION: ${{ inputs.min_staging_cloud_version }}
+        run: |
+          if ! printf '%s' "$MIN_CLOUD_VERSION" | grep -Eq '^(production-v)?[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::min_cloud_version '$MIN_CLOUD_VERSION' is not X.Y.Z or production-vX.Y.Z"
+            exit 1
+          fi
+          make check-cloud-version MIN_CLOUD_VERSION="$MIN_CLOUD_VERSION" MIN_STAGING_CLOUD_VERSION="$MIN_STAGING_CLOUD_VERSION"
 
       # Lets a rerun for a version already on npm go straight to the MCP
       # Registry step, so a failed registry publish can be retried. 200 means
@@ -183,3 +210,51 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # After both gateways deploy and pass healthz, confirm Cloud is still at
+  # the floor and run the signed-in live smoke (initialize and tools/list)
+  # against production and staging. Tokens come from repo secrets and are
+  # never printed; smoke-hosted.js also redacts them. A missing token fails
+  # this job: a release must not skip the signed-in path. tools/call is
+  # skipped when SMOKE_HOSTED_ORGANIZATION_ID is unset, and that is fine.
+  verify:
+    name: Verify Cloud and hosted smoke
+    needs: hosted
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/master
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hosted/.nvmrc
+          cache: npm
+          cache-dependency-path: hosted/package-lock.json
+      - run: make hosted-install
+      - name: Cloud version meets the minimum
+        env:
+          MIN_CLOUD_VERSION: ${{ inputs.min_cloud_version }}
+          MIN_STAGING_CLOUD_VERSION: ${{ inputs.min_staging_cloud_version }}
+        run: make check-cloud-version MIN_CLOUD_VERSION="$MIN_CLOUD_VERSION" MIN_STAGING_CLOUD_VERSION="$MIN_STAGING_CLOUD_VERSION"
+      - name: Hosted smoke of production
+        env:
+          SMOKE_HOSTED_TOKEN: ${{ secrets.SMOKE_HOSTED_TOKEN }}
+          SMOKE_HOSTED_ORGANIZATION_ID: ${{ secrets.SMOKE_HOSTED_ORGANIZATION_ID }}
+        run: |
+          if [ -z "$SMOKE_HOSTED_TOKEN" ]; then
+            echo "::error::repo secret SMOKE_HOSTED_TOKEN is missing; a release must run initialize and tools/list through the production origin"
+            exit 1
+          fi
+          make hosted-smoke
+      - name: Hosted smoke of staging
+        env:
+          SMOKE_HOSTED_BASE: https://mcp-staging.blowhorn.ai
+          SMOKE_HOSTED_TOKEN: ${{ secrets.SMOKE_HOSTED_STAGING_TOKEN }}
+          SMOKE_HOSTED_ORGANIZATION_ID: ${{ secrets.SMOKE_HOSTED_ORGANIZATION_ID }}
+        run: |
+          if [ -z "$SMOKE_HOSTED_TOKEN" ]; then
+            echo "::error::repo secret SMOKE_HOSTED_STAGING_TOKEN is missing; a release must run initialize and tools/list through the staging origin"
+            exit 1
+          fi
+          make hosted-smoke

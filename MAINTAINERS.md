@@ -20,16 +20,28 @@ Versions are plain `X.Y.Z`, never a prerelease, so a publish can never make
 a prerelease npm's `latest`. `make check`, `make release`, `make publish`
 and the publish workflow all refuse any other version.
 
-A release is three things with that version:
+A release is one `publish.yml` run for that version, after the git tag
+exists, and it always includes the hosted deploy and verification:
 
-1. A git tag `vX.Y.Z` and its GitHub release. The Gemini CLI extensions
-   gallery installs from releases, and the tag must equal the `version` in
+1. A git tag `vX.Y.Z` and its GitHub release (`make release`, or the first
+   half of `make cut-release`). The Gemini CLI extensions gallery installs
+   from releases, and the tag must equal the `version` in
    `gemini-extension.json`.
 2. The `blowhorn-mcp` npm package, published by `.github/workflows/publish.yml`
    with provenance through npm trusted publishing (OIDC). No npm token is
    stored anywhere.
 3. The MCP Registry entry from `server.json`, published by the same workflow
-   right after the npm publish, with GitHub OIDC.
+   right after the npm publish, with GitHub OIDC. `server.json` is
+   remote-only: it lists the hosted Streamable HTTP remote and does not
+   need a `packages` array.
+4. Deploy of the hosted gateway Worker to production and staging, each
+   with `/healthz` and the deployment check.
+5. Verification that production Cloud's `/api/system/version` meets
+   `MIN_CLOUD_VERSION`, then `make hosted-smoke` (initialize and
+   `tools/list`) on both origins. The workflow verifies Cloud; it does
+   not trigger a Cloud or schemas release.
+
+The procedure an agent follows is `.agents/skills/cut-release/SKILL.md`.
 
 ## One-time setup (done for 0.1.0)
 
@@ -88,44 +100,60 @@ can publish.
 
 ## Every release
 
-1. Bump `version` in `package.json`.
-2. `make generate`, then `make check`.
-3. Add the version to `CHANGELOG.md`, open a PR and merge it to `master`.
-4. On an up-to-date `master`: `make release`. It runs `make check`, refuses
-   a dirty tree or an existing tag, and creates tag `vX.Y.Z` and its GitHub
-   release with `gh`.
-5. `make publish`. It runs
-   `gh workflow run publish.yml --ref master -f version=X.Y.Z --repo blowhorn-ai/blowhorn-mcp`.
-   The workflow fails unless it runs from `master` and the version is plain
-   `X.Y.Z`. It checks out tag `vX.Y.Z` (and fails if it is missing or is not
+1. Confirm the chain in `.agents/skills/cut-release/SKILL.md`: any `x-mcp`
+   schemas release and the Cloud bump are already out, and production Cloud
+   meets the floor you will pass as `MIN_CLOUD_VERSION`. Check with
+   `make check-cloud-version MIN_CLOUD_VERSION=...`.
+2. Bump `version` in `package.json`.
+3. `make generate`, then `make check`. Never hand-edit `server.json`.
+4. Add the version to `CHANGELOG.md`, open a PR (DCO `Signed-off-by`, no
+   tool attribution) and merge it to `master` on green.
+5. On an up-to-date `master`: `make cut-release MIN_CLOUD_VERSION=X.Y.Z`.
+   That runs `make release` (check, refuse a dirty tree or an existing tag,
+   create tag `vX.Y.Z` and its GitHub release with `gh`) and then
+   `make publish`, which starts `publish.yml` with `version` and
+   `min_cloud_version`. `MIN_CLOUD_VERSION` is required; there is no default.
+   Optional: `MIN_STAGING_CLOUD_VERSION` for staging Cloud.
+6. Follow the run (`gh run watch --repo blowhorn-ai/blowhorn-mcp`). A
+   maintainer may need to approve the `npm` environment. The workflow
+   fails unless it runs from `master` and the version is plain `X.Y.Z`.
+   It checks out tag `vX.Y.Z` (and fails if it is missing or is not
    an ancestor of `origin/master`), installs the npm version pinned in the
    workflow (11.5.1 or newer, needed for trusted publishing), checks that
    `package.json` says `X.Y.Z`, runs `make install`
-   (with lifecycle scripts disabled) and `make check`, and publishes with
+   (with lifecycle scripts disabled) and `make check`, holds Cloud to
+   `min_cloud_version`, and publishes with
    `npm publish --provenance --access public`, skipped when the version is
-   already on npm. It then also publishes `server.json` to the MCP
-   Registry (see below).
+   already on npm. It then publishes `server.json` to the MCP Registry,
+   deploys both gateways, re-checks Cloud, and runs `make hosted-smoke` on
+   both origins. Repo secrets `SMOKE_HOSTED_TOKEN` and
+   `SMOKE_HOSTED_STAGING_TOKEN` must be set; they are never printed. Report
+   the release as the skill lists.
 
 ## MCP Registry
 
 The publish workflow publishes `server.json` right after the npm publish. It
 installs `mcp-publisher` at a pinned version, verified by sha256, checks that
-`server.json`'s `version` and `packages[0].version` equal the release
-version, then runs `mcp-publisher login github-oidc` and
-`mcp-publisher publish` with the job's GitHub OIDC token. No registry secret
-is stored.
+`server.json`'s `version` equals the release version, and that each entry of
+`packages` equals it only when `packages` is a non-empty array (a remote-only
+listing has no `packages` and is accepted), then runs
+`mcp-publisher login github-oidc` and `mcp-publisher publish` with the job's
+GitHub OIDC token. No registry secret is stored.
 
-The registry checks that the npm package's `mcpName` (in `package.json`)
-equals `server.json`'s `name`, `io.github.blowhorn-ai/blowhorn`, which is why
-the npm publish comes first.
+When `server.json` lists an npm package, the registry also checks that the
+package's `mcpName` (in `package.json`) equals `server.json`'s `name`,
+`io.github.blowhorn-ai/blowhorn`, which is why the npm publish comes first.
+A remote-only listing is still published after npm, because this package is
+the launcher and the version stays aligned.
 
 The workflow waits for npm to serve the new version (up to 10 minutes)
 before the registry publish, since the registry rejects a version npm does
 not serve yet.
 
-If the workflow's registry step fails after npm succeeded, run `make publish`
-again for the same version. The workflow sees the version already on npm,
-skips the npm publish and publishes only to the MCP Registry.
+If the workflow's registry, deploy or verify step fails after npm succeeded,
+run `make publish MIN_CLOUD_VERSION=...` again for the same version. The
+workflow sees the version already on npm, skips the npm publish, and
+continues from the registry onward, including deploy and smoke.
 
 As a last resort, an owner of the `blowhorn-ai` GitHub org publishes by hand
 from the repo root:

@@ -61,6 +61,12 @@ Notes for coding agents working in this repo.
   `new_sqlite_classes` migration, or a period differs.
   `hosted/schemas/rate-limits.schema.json` is the config shape. hosted/ is exempt
   from the local-only copy rules, never from the others.
+- **Cutting a release**: follow `.agents/skills/cut-release/SKILL.md`. The
+  front door is `make cut-release MIN_CLOUD_VERSION=...` on master after the
+  bump PR merges. That one `publish.yml` run publishes npm and the MCP
+  Registry, deploys the hosted gateway to production and staging, verifies
+  Cloud's version and runs `make hosted-smoke`. Never cut a desktop DMG from
+  this repository, and never trigger a Cloud or schemas release from here.
 - **Tests** run behavior (execute scripts and the launcher, parse output);
   never grep source code.
 - **Project MCP server**: the repo root is the Claude Code plugin root, so

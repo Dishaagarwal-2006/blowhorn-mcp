@@ -11,7 +11,7 @@ TAG     := v$(VERSION)
 REQUIRE_PLAIN_VERSION = @printf '%s' "$(VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$' || { echo "$@: version $(VERSION) in package.json is not plain X.Y.Z"; exit 1; }
 
 .PHONY: install generate check check-drift validate check-copy check-skill check-facts check-logo test check-pack schemas-refresh release publish \
-	hosted-install hosted-check hosted-smoke hosted-schemas-refresh hosted-require-node hosted-deploy hosted-deploy-staging
+	cut-release check-cloud-version hosted-install hosted-check hosted-smoke hosted-schemas-refresh hosted-require-node hosted-deploy hosted-deploy-staging
 
 ## install: dev tooling (Ajv) into tools/node_modules. The root package has
 ## "os": ["darwin"], which makes npm refuse any install at the root on other
@@ -126,8 +126,22 @@ hosted-deploy-staging: hosted-require-node
 	$(MAKE) hosted-check
 	cd hosted && ./node_modules/.bin/wrangler deploy --env staging
 
+## check-cloud-version: compare live Cloud /api/system/version to MIN_CLOUD_VERSION
+## (production, required). Pass MIN_STAGING_CLOUD_VERSION to also check staging.
+## The URLs live in hosted/scripts/check-cloud-version.js. Network. Not part of
+## make check; the publish workflow runs this before npm and again before smoke.
+check-cloud-version:
+	@test -n "$(MIN_CLOUD_VERSION)" || { echo "check-cloud-version: MIN_CLOUD_VERSION is required, e.g. 1.0.394"; exit 1; }
+	node hosted/scripts/check-cloud-version.js --kind production --min "$(MIN_CLOUD_VERSION)"
+ifneq ($(strip $(MIN_STAGING_CLOUD_VERSION)),)
+	node hosted/scripts/check-cloud-version.js --kind staging --min "$(MIN_STAGING_CLOUD_VERSION)"
+endif
+
 ## release: tag $(TAG) on master and create its GitHub release. The Gemini
 ## extensions gallery reads releases, and the tag must equal gemini-extension.json's version.
+## Deploy and publish are not this target: run make cut-release, or make publish
+## after this, so one publish.yml run does npm, the registry, the gateway
+## deploy and the Cloud plus hosted smoke verification.
 release: check
 	$(REQUIRE_PLAIN_VERSION)
 	@test -z "$$(git status --porcelain)" || { echo "release: the working tree is not clean"; exit 1; }
@@ -137,8 +151,26 @@ release: check
 	@! git rev-parse -q --verify "refs/tags/$(TAG)" >/dev/null || { echo "release: tag $(TAG) already exists; bump the version in package.json and run make generate"; exit 1; }
 	gh release create "$(TAG)" --repo $(REPO) --target "$$(git rev-parse HEAD)" --title "$(TAG)" --generate-notes
 
-## publish: run the npm publish workflow for $(VERSION) (needs the $(TAG) release).
+# MIN_CLOUD_VERSION is required for publish and cut-release, including
+# under make -n, so a release cannot start without the Cloud floor.
+ifneq ($(filter publish cut-release,$(MAKECMDGOALS)),)
+  ifeq ($(strip $(MIN_CLOUD_VERSION)),)
+    $(error MIN_CLOUD_VERSION is not set. Pass the minimum production Cloud version, e.g. make publish MIN_CLOUD_VERSION=1.0.394 (production-v1.0.394 is also fine); there is no default)
+  endif
+endif
+
+## publish: start publish.yml for $(VERSION) (needs the $(TAG) release).
+## That one workflow publishes npm and the MCP Registry, deploys the hosted
+## gateway to production and staging, checks Cloud's version against
+## MIN_CLOUD_VERSION, and runs make hosted-smoke on both origins.
+## MIN_CLOUD_VERSION is required. MIN_STAGING_CLOUD_VERSION is optional.
 publish:
 	$(REQUIRE_PLAIN_VERSION)
-	gh workflow run publish.yml --repo $(REPO) --ref master -f version=$(VERSION)
+	gh workflow run publish.yml --repo $(REPO) --ref master -f version=$(VERSION) -f min_cloud_version=$(MIN_CLOUD_VERSION) $(if $(strip $(MIN_STAGING_CLOUD_VERSION)),-f min_staging_cloud_version=$(MIN_STAGING_CLOUD_VERSION),)
 	@echo "publish: started; follow it with: gh run watch --repo $(REPO)"
+
+## cut-release: tag and create the GitHub release, then start the single
+## publish.yml run that publishes, deploys and verifies. This is the
+## front door for an MCP release. MIN_CLOUD_VERSION is required.
+cut-release: release
+	$(MAKE) publish VERSION=$(VERSION) MIN_CLOUD_VERSION=$(MIN_CLOUD_VERSION) MIN_STAGING_CLOUD_VERSION=$(MIN_STAGING_CLOUD_VERSION)
