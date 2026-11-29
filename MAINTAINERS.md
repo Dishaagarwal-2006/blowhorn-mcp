@@ -11,8 +11,9 @@ One version number, `version` in `package.json`, is the npm launcher's
 version and is copied by `make generate` into `server.json`, both Claude
 Code manifests, the Cursor plugin, `plugin.json`, the Copilot marketplace
 and `gemini-extension.json`. It is not the
-Blowhorn desktop app's version: the npm launcher works with any Blowhorn 1.61.0
-or later, from <https://blowhorn.ai/download/>. Clients connect to the hosted
+Blowhorn desktop app's version: the npm launcher works with any Blowhorn 2.18.1
+or later (the first whose engine binary serves `blowhorn mcp-server`; the
+launcher runs no interpreter), from <https://blowhorn.ai/download/>. Clients connect to the hosted
 server instead. Every MCP Registry publish pairs with an npm publish of the
 same version.
 

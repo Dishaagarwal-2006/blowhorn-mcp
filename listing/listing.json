@@ -53,7 +53,7 @@
     "yi-nuo426",
     "leecalcote"
   ],
-  "minimumAppVersion": "1.61.0",
+  "minimumAppVersion": "2.18.1",
   "commands": {
     "claudePlugin": {
       "type": "http",
