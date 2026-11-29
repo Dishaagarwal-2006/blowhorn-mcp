@@ -1073,7 +1073,8 @@ export async function checkWrongAudience(ctx, token) {
   const invalid = /error="?invalid_token"?/i.test(challenge);
   const detail = `POST /mcp initialize ${res.status} WWW-Authenticate: ${challenge || "(none)"}`;
   if (res.status !== 401) ctx.report.fail("wrong-audience", `${detail} (expected 401)`);
-  else ctx.report.pass("wrong-audience", invalid ? detail : `${detail} (no error="invalid_token")`);
+  else if (!invalid) ctx.report.fail("wrong-audience", `${detail} (expected error="invalid_token")`);
+  else ctx.report.pass("wrong-audience", detail);
 }
 
 /**

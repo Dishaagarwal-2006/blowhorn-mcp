@@ -227,6 +227,7 @@ async function mockOrigin(t, options = {}) {
           if (options.mcpOpen) return json(200, {});
           return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
         }
+        if (auth === `Bearer ${WRONG}` && options.bareWrongAudience) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
         if (auth === `Bearer ${WRONG}`) return json(401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${prm}"` });
         if (![GOOD, LEGACY, USER].some((t) => auth === `Bearer ${t}`)) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
         const body = text ? JSON.parse(text) : undefined;
@@ -357,6 +358,13 @@ test("authorization server metadata: the RFC 8414 origin-root URL passes, and it
   assert.strictEqual(other.status["as-metadata"], "fail");
   assert.strictEqual(other.status["as-metadata-root"], "fail");
   assert.match(other.out, /FAIL as-metadata: .*issuer https:\/\/elsewhere\.example is not https:\/\/cloud\.blowhorn\.ai/);
+});
+
+test("a wrong-audience token answered by a bare 401 without error=invalid_token fails", async (t) => {
+  const mock = await production(t, { bareWrongAudience: true });
+  const { code, status, out } = await smoke(mock, { SMOKE_HOSTED_WRONG_AUD_TOKEN: WRONG });
+  assert.strictEqual(status["wrong-audience"], "fail", out);
+  assert.notStrictEqual(code, 0, out);
 });
 
 test("with every token: SDK initialize at 2025-11-25, the six read tools below the U6 floor, a read call, the legacy path labeled, wrong audience refused, no token printed", async (t) => {
