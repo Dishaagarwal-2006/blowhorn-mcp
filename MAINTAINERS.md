@@ -41,7 +41,12 @@ exists, and it always includes the hosted deploy and verification:
    hosted-smoke-login`) on production and staging. The test account
    password and email are repo secrets `BLOWHORN_MCP_TEST_PASSWORD` and
    `BLOWHORN_MCP_TEST_EMAIL`, sourced from the Secrets spreadsheet and
-   never printed. A missing password or a red smoke fails the release.
+   never printed. Production signed-in initialize and tools/list are a
+   hard gate. When the test account is pinned to production Cloud,
+   staging's signed-in step is a named skip (`staging test account not
+   provisioned`) and does not fail the release; every other staging
+   check stays a hard gate. A missing password or a red smoke fails the
+   release.
    The workflow verifies Cloud; it does not trigger a Cloud or schemas
    release.
 
@@ -130,9 +135,12 @@ can publish.
    `npm publish --provenance --access public`, skipped when the version is
    already on npm. It then publishes `server.json` to the MCP Registry,
    deploys both gateways, re-checks Cloud, and runs signed-in hosted
-   smoke on both origins. A red smoke means the release is failed and
-   must be fixed. Local `make hosted-smoke-login` is optional. Report the
-   release as the skill lists.
+   smoke on both origins. Production signed-in is a hard gate; staging
+   signed-in is a named skip (`staging test account not provisioned`)
+   while the test account is pinned to production Cloud. A red smoke
+   means the release is failed and must be fixed. Local
+   `make hosted-smoke-login` is optional. Report the release as the
+   skill lists.
 
 ## MCP Registry
 

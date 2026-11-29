@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { headerIndex, loadTestAccount, pickSecretRow, SECRET_NAME, DEFAULT_TEST_EMAIL } from "../scripts/secrets-sheet-password.js";
-import { signedInPassed, runHostedSmokeLogin, smokeBases } from "../scripts/run-hosted-smoke-login.js";
+import { signedInPassed, runHostedSmokeLogin, smokeBases, stagingSignedInNotProvisioned, STAGING_ACCOUNT_UNPROVISIONED } from "../scripts/run-hosted-smoke-login.js";
 import { parseArgs, pickRun, runIsDone, runSucceeded } from "../scripts/wait-for-publish-workflow.js";
 
 const HEADER = ["Environment", "Provider", "Type", "User", "Secret", "Secret Name", "Purpose"];
@@ -153,6 +153,151 @@ test("runHostedSmokeLogin exits 0 when signed-in checks pass on every origin", a
     write: () => {},
   });
   assert.equal(code, 0);
+});
+
+test("stagingSignedInNotProvisioned is only the pinned-to-production skip", () => {
+  assert.equal(stagingSignedInNotProvisioned([]), false);
+  assert.equal(stagingSignedInNotProvisioned([{ name: "user-token", status: "pass" }]), false);
+  assert.equal(stagingSignedInNotProvisioned([{ name: "user-token", status: "skip", detail: "test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD is unset" }]), false);
+  assert.equal(
+    stagingSignedInNotProvisioned([{ name: "user-token", status: "skip", detail: 'test account sign-in skipped: the test account is pinned to production Cloud https://cloud.blowhorn.ai, and the authorization_endpoint is at https://staging-cloud.layer5.io; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base' }]),
+    true,
+  );
+});
+
+test("runHostedSmokeLogin skips staging signed-in when the test account is not provisioned there, and still requires it on production", async () => {
+  const lines = [];
+  const code = await runHostedSmokeLogin({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
+    deployments: [
+      { name: "production", publicOrigin: "https://mcp.example.test" },
+      { name: "staging", publicOrigin: "https://mcp-staging.example.test" },
+    ],
+    loadAccount: async () => ({ password: "from-env", email: DEFAULT_TEST_EMAIL, source: "env" }),
+    smoke: async ({ base }) => {
+      if (base === "https://mcp.example.test") {
+        return {
+          code: 0,
+          results: [
+            { name: "user-token-initialize", status: "pass" },
+            { name: "user-token-tools-list", status: "pass" },
+          ],
+        };
+      }
+      return {
+        code: 0,
+        results: [
+          { name: "healthz", status: "pass" },
+          { name: "user-token", status: "skip", detail: 'test account sign-in skipped: the test account is pinned to production Cloud https://cloud.blowhorn.ai, and the authorization_endpoint is at https://staging-cloud.layer5.io; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base' },
+        ],
+      };
+    },
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 0);
+  assert.ok(lines.some((l) => l.includes(STAGING_ACCOUNT_UNPROVISIONED)));
+  assert.ok(!lines.some((l) => /release is failed/.test(l)));
+});
+
+test("runHostedSmokeLogin still fails production when signed-in checks do not pass, even if staging is unprovisioned", async () => {
+  const lines = [];
+  const code = await runHostedSmokeLogin({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
+    deployments: [
+      { name: "production", publicOrigin: "https://mcp.example.test" },
+      { name: "staging", publicOrigin: "https://mcp-staging.example.test" },
+    ],
+    loadAccount: async () => ({ password: "from-env", email: DEFAULT_TEST_EMAIL, source: "env" }),
+    smoke: async ({ base }) => {
+      if (base === "https://mcp-staging.example.test") {
+        return {
+          code: 0,
+          results: [{ name: "user-token", status: "skip", detail: 'test account sign-in skipped: the test account is pinned to production Cloud https://cloud.blowhorn.ai, and the authorization_endpoint is at https://staging-cloud.layer5.io; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base' }],
+        };
+      }
+      return { code: 0, results: [{ name: "healthz", status: "pass" }] };
+    },
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 1);
+  assert.ok(lines.some((l) => /signed-in initialize and tools\/list did not pass on https:\/\/mcp\.example\.test/.test(l)));
+  assert.ok(lines.some((l) => /release is failed/.test(l) && l.includes("https://mcp.example.test")));
+});
+
+test("runHostedSmokeLogin still fails staging when other checks fail, even if signed-in was skipped as unprovisioned", async () => {
+  const lines = [];
+  const code = await runHostedSmokeLogin({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
+    deployments: [
+      { name: "production", publicOrigin: "https://mcp.example.test" },
+      { name: "staging", publicOrigin: "https://mcp-staging.example.test" },
+    ],
+    loadAccount: async () => ({ password: "from-env", email: DEFAULT_TEST_EMAIL, source: "env" }),
+    smoke: async ({ base }) => {
+      if (base === "https://mcp.example.test") {
+        return { code: 0, results: [{ name: "user-token-initialize", status: "pass" }] };
+      }
+      return {
+        code: 1,
+        results: [
+          { name: "healthz", status: "fail", detail: "GET /healthz 500" },
+          { name: "user-token", status: "skip", detail: 'test account sign-in skipped: the test account is pinned to production Cloud https://cloud.blowhorn.ai, and the authorization_endpoint is at https://staging-cloud.layer5.io; SMOKE_HOSTED_TOKEN or BLOWHORN_MCP_TOKEN can still check this base' },
+        ],
+      };
+    },
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 1);
+  assert.ok(lines.some((l) => /release is failed/.test(l) && l.includes("https://mcp-staging.example.test")));
+  assert.ok(!lines.some((l) => l.includes(STAGING_ACCOUNT_UNPROVISIONED)));
+});
+
+test("runHostedSmokeLogin still fails staging when signed-in is skipped for a reason other than an unprovisioned account", async () => {
+  const lines = [];
+  const code = await runHostedSmokeLogin({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
+    deployments: [
+      { name: "production", publicOrigin: "https://mcp.example.test" },
+      { name: "staging", publicOrigin: "https://mcp-staging.example.test" },
+    ],
+    loadAccount: async () => ({ password: "from-env", email: DEFAULT_TEST_EMAIL, source: "env" }),
+    smoke: async ({ base }) => {
+      if (base === "https://mcp.example.test") {
+        return { code: 0, results: [{ name: "user-token-initialize", status: "pass" }] };
+      }
+      return {
+        code: 0,
+        results: [
+          { name: "healthz", status: "pass" },
+          { name: "user-token", status: "skip", detail: "test account sign-in skipped: BLOWHORN_MCP_TEST_PASSWORD is unset" },
+        ],
+      };
+    },
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 1);
+  assert.ok(lines.some((l) => /signed-in initialize and tools\/list did not pass on https:\/\/mcp-staging\.example\.test/.test(l)));
+  assert.ok(!lines.some((l) => l.includes(STAGING_ACCOUNT_UNPROVISIONED)));
+});
+
+test("runHostedSmokeLogin exits 0 without the unprovisioned skip when staging signed-in also passes", async () => {
+  const lines = [];
+  const code = await runHostedSmokeLogin({
+    env: { BLOWHORN_MCP_TEST_PASSWORD: "from-env" },
+    deployments: [
+      { name: "production", publicOrigin: "https://mcp.example.test" },
+      { name: "staging", publicOrigin: "https://mcp-staging.example.test" },
+    ],
+    loadAccount: async () => ({ password: "from-env", email: DEFAULT_TEST_EMAIL, source: "env" }),
+    smoke: async () => ({
+      code: 0,
+      results: [{ name: "user-token-initialize", status: "pass" }, { name: "user-token-tools-list", status: "pass" }],
+    }),
+    write: (l) => lines.push(l),
+  });
+  assert.equal(code, 0);
+  assert.ok(!lines.some((l) => l.includes(STAGING_ACCOUNT_UNPROVISIONED)));
+  assert.ok(!lines.some((l) => /release is failed/.test(l)));
 });
 
 test("smokeBases follows deployments.json public origins", () => {

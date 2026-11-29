@@ -8,7 +8,11 @@
  * process's environment only. Nothing is written to disk or logged. Tokens
  * are not minted or stored. A failure means the release is failed and must
  * be fixed; do not recut a published version. CI runs this after deploy;
- * locally it is optional.
+ * locally it is optional. Production signed-in initialize and tools/list
+ * are a hard gate. On staging, when the test account is pinned to
+ * production Cloud, that signed-in step is a named skip (staging test
+ * account not provisioned) and does not fail the release; every other
+ * staging check stays a hard gate.
  *
  *   make hosted-smoke-login
  *   node hosted/scripts/run-hosted-smoke-login.js
@@ -29,6 +33,19 @@ export function smokeBases(deployments = DEPLOYMENTS) {
 /** The local gate is the signed-in path (initialize and tools/list). */
 export function signedInPassed(results) {
   return (results || []).some((r) => r.status === "pass" && /^user-token-(initialize|tools-list)$/.test(r.name));
+}
+
+/** Named skip when staging cannot run signed-in checks because the test account exists only on production Cloud. */
+export const STAGING_ACCOUNT_UNPROVISIONED = "staging test account not provisioned";
+
+/** smoke-hosted.js skips user-token with this detail when the issuer is not production Cloud. */
+const PINNED_TO_PRODUCTION = /pinned to production Cloud/;
+
+/** True when the signed-in path was skipped because the test account is pinned to production Cloud. */
+export function stagingSignedInNotProvisioned(results) {
+  return (results || []).some(
+    (r) => r.name === "user-token" && r.status === "skip" && PINNED_TO_PRODUCTION.test(r.detail || ""),
+  );
 }
 
 export async function runHostedSmokeLogin({
@@ -58,18 +75,26 @@ export async function runHostedSmokeLogin({
   delete childEnv.SMOKE_HOSTED_TOKEN;
   delete childEnv.BLOWHORN_MCP_TOKEN;
 
-  const bases = smokeBases(deployments);
   let failed = 0;
-  for (const base of bases) {
+  for (const deployment of deployments) {
+    const base = deployment.publicOrigin;
     write(`hosted-smoke-login: ${base}`);
     const result = await smoke({ base, env: childEnv, write });
     const code = result && typeof result === "object" && "code" in result ? result.code : result;
     const results = result && typeof result === "object" ? result.results : [];
-    if (code !== 0 || !signedInPassed(results)) {
-      if (code === 0) write(`signed-in initialize and tools/list did not pass on ${base}`);
+    if (code !== 0) {
       write(`${FAIL_HINT} (${base})`);
       failed = 1;
+      continue;
     }
+    if (signedInPassed(results)) continue;
+    if (deployment.name === "staging" && stagingSignedInNotProvisioned(results)) {
+      write(`SKIP signed-in initialize and tools/list on ${base}: ${STAGING_ACCOUNT_UNPROVISIONED}`);
+      continue;
+    }
+    write(`signed-in initialize and tools/list did not pass on ${base}`);
+    write(`${FAIL_HINT} (${base})`);
+    failed = 1;
   }
   return failed;
 }

@@ -24,7 +24,8 @@
   },
   "files": [
     "bin/",
-    "lib/launcher-common.js"
+    "lib/launcher-common.js",
+    "lib/EngineRecord.schema.json"
   ],
   "engines": {
     "node": ">=20"
