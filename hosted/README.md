@@ -655,7 +655,8 @@ any failure:
 | `user-login`, `user-consent`, `user-authorize`, `user-token` | With the test account and no MCP token: an authorization code + PKCE (S256) grant for the client `dcr` registered, with no browser (see [Test account sign-in](#test-account-sign-in)). Sign-in sets a session cookie, consent is accepted, the code arrives on `http://127.0.0.1:8976/oauth/callback` with the `state` sent, and the `token_endpoint` answers `200` with a Bearer `access_token` (if it is a JWT, its `aud` includes `<base>/mcp`) |
 | `user-token-*` | The `mcp-token-*` checks with that access token. That token has the scopes `openid offline_access` only, so at the U6 floor `user-token-write-scope` calls `insertContentItem` with a test-marked body and requires `403 insufficient_scope`; a success fails. Below the floor it is a named skip. The smoke never sends a token with `content:write` |
 | `cloud-token-*` | The same through a legacy Cloud API token, labeled as that path |
-| `wrong-audience` | A token for another audience is refused with `401` |
+| `invalid-target` | Staging only, with the test account: requesting `https://cloud.blowhorn.ai/mcp` must be refused by the authorization server with RFC 8707 `invalid_target`. That is a pass. A minted token, or any other authorize or token error, is a fail. Production does not run this check: it already mints that URI for `wrong-audience`. Do not add the production URI to staging audiences to make a mint succeed |
+| `wrong-audience` | A token minted for another audience this authorization server does issue (production: `https://cloud.blowhorn.ai/mcp`; staging: `https://staging-cloud.layer5.io/mcp`) is refused at `<base>/mcp` with `401` and `error="invalid_token"` |
 
 | Variable | Meaning |
 |----------|---------|

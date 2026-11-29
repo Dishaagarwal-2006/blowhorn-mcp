@@ -129,7 +129,20 @@ async function mockOrigin(t, options = {}) {
     switch (`${req.method} ${url.pathname}`) {
       case `GET ${issuerPath}/oauth2/auth`: {
         const q = url.searchParams;
-        if (q.has("consent_verifier")) return redirect(302, `${REDIRECT_URI}?code=${CODE}&scope=openid+offline_access&state=${state.authorize.get("state")}`);
+        if (q.has("consent_verifier")) {
+          const resource = state.authorize?.get("resource");
+          const isForeign = resource === WRONG_AUDIENCE_RESOURCE;
+          // Live staging refuses https://cloud.blowhorn.ai/mcp with RFC 8707 invalid_target.
+          const refuseForeign = isForeign && !options.mintForeign && (options.foreignError || state.urls.origin === STAGING_CLOUD);
+          if (refuseForeign) {
+            const err = options.foreignError ?? "invalid_target";
+            const desc = err === "invalid_target"
+              ? "The requested resource is not a protected resource this server issues tokens for."
+              : "denied";
+            return redirect(302, `${REDIRECT_URI}?error=${err}&error_description=${encodeURIComponent(desc)}&state=${state.authorize.get("state")}`);
+          }
+          return redirect(302, `${REDIRECT_URI}?code=${CODE}&scope=openid+offline_access&state=${state.authorize.get("state")}`);
+        }
         if (q.has("login_verifier")) return signedIn ? redirect(302, `${state.urls.origin}/consent?consent_challenge=consent-1`) : json(401, { error: "no session" });
         state.authorize = q;
         state.authorizes = [...(state.authorizes ?? []), q];
@@ -177,7 +190,8 @@ async function mockOrigin(t, options = {}) {
         const challenge = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url");
         if (form.get("code") !== CODE || challenge !== state.authorize.get("code_challenge")) return json(400, { error: "invalid_grant" });
         const resource = form.get("resource") ?? state.authorize.get("resource");
-        const access = resource === WRONG_AUDIENCE_RESOURCE ? WRONG : USER;
+        const wrongMint = `${state.urls.origin}/mcp`;
+        const access = resource === wrongMint || (options.mintForeign && resource === WRONG_AUDIENCE_RESOURCE) ? WRONG : USER;
         return json(200, { access_token: access, token_type: "bearer", expires_in: 3600, scope: "openid offline_access", refresh_token: REFRESH });
       }
       case `GET ${PRM_PATH}`:
@@ -213,6 +227,7 @@ async function mockOrigin(t, options = {}) {
           if (options.mcpOpen) return json(200, {});
           return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
         }
+        if (auth === `Bearer ${WRONG}` && options.bareWrongAudience) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
         if (auth === `Bearer ${WRONG}`) return json(401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${prm}"` });
         if (![GOOD, LEGACY, USER].some((t) => auth === `Bearer ${t}`)) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
         const body = text ? JSON.parse(text) : undefined;
@@ -343,6 +358,13 @@ test("authorization server metadata: the RFC 8414 origin-root URL passes, and it
   assert.strictEqual(other.status["as-metadata"], "fail");
   assert.strictEqual(other.status["as-metadata-root"], "fail");
   assert.match(other.out, /FAIL as-metadata: .*issuer https:\/\/elsewhere\.example is not https:\/\/cloud\.blowhorn\.ai/);
+});
+
+test("a wrong-audience token answered by a bare 401 without error=invalid_token fails", async (t) => {
+  const mock = await production(t, { bareWrongAudience: true });
+  const { code, status, out } = await smoke(mock, { SMOKE_HOSTED_WRONG_AUD_TOKEN: WRONG });
+  assert.strictEqual(status["wrong-audience"], "fail", out);
+  assert.notStrictEqual(code, 0, out);
 });
 
 test("with every token: SDK initialize at 2025-11-25, the six read tools below the U6 floor, a read call, the legacy path labeled, wrong audience refused, no token printed", async (t) => {
@@ -479,6 +501,7 @@ test("test account verified: authorization code + PKCE through login and a plain
   const { code, status, out } = await smoke(mock, { ...ACCOUNT, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
   assert.strictEqual(code, 0, out);
   for (const name of ["user-login", "user-consent", "user-authorize", "user-token", "user-token-initialize", "user-token-tools-list", "user-token-tools-call", "wrong-audience"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+  assert.ok(!("invalid-target" in status), `production must not grow an invalid-target check\n${out}`);
   assert.match(out, /PASS user-token-initialize: initialize 200 protocolVersion=2025-11-25/);
   assert.match(out, new RegExp(`PASS user-token-tools-list: tools/list 200 tools=${EXPECTED_TOOLS.join(",")}`));
   assert.match(out, /PASS user-token: POST https:\/\/cloud\.blowhorn\.ai\/oauth2\/token 200 token_type="bearer" expires_in=3600 scope="openid offline_access"/);
@@ -572,15 +595,33 @@ test("staging Cloud: BLOWHORN_MCP_TEST_PASSWORD_STAGING signs in at staging-clou
   const mock = await stagingCloud(t, { consent: "form" });
   const { code, status, out } = await smoke(mock, { ...STAGING_ACCOUNT, SMOKE_HOSTED_BASE: STAGING_ORIGIN, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
   assert.strictEqual(code, 0, out);
-  for (const name of ["user-login", "user-consent", "user-authorize", "user-token", "user-token-initialize", "user-token-tools-list", "user-token-tools-call"]) {
+  for (const name of ["user-login", "user-consent", "user-authorize", "user-token", "user-token-initialize", "user-token-tools-list", "user-token-tools-call", "invalid-target", "wrong-audience"]) {
     assert.strictEqual(status[name], "pass", `${name}\n${out}`);
   }
   assert.match(out, /PASS user-token: POST https:\/\/staging-cloud\.layer5\.io\/oauth2\/token 200 token_type="bearer"/);
+  assert.match(out, /PASS invalid-target: authorization server refused https:\/\/cloud\.blowhorn\.ai\/mcp with invalid_target/);
+  assert.match(out, /PASS wrong-audience: POST \/mcp initialize 401 WWW-Authenticate: Bearer error="invalid_token"/);
+  const resources = (mock.state.authorizes ?? []).map((a) => a.get("resource"));
+  assert.deepStrictEqual(resources, [`${STAGING_ORIGIN}/mcp`, WRONG_AUDIENCE_RESOURCE, `${STAGING_CLOUD}/mcp`]);
+  assert.ok(mock.seen.some((s) => s.authorization === `Bearer ${WRONG}`), "/mcp saw the staging wrong-audience token");
   const login = mock.state.login;
   assert.deepStrictEqual(Object.fromEntries(login.form), { identifier: EMAIL, password: STAGING_PASSWORD, method: "password", csrf_token: CSRF });
   assert.ok(mock.hosts.has(STAGING_CLOUD));
   assert.ok(!mock.hosts.has("https://cloud.blowhorn.ai"), "production Cloud was not contacted");
-  for (const secret of [STAGING_PASSWORD, CSRF, CSRF_COOKIE, SESSION, CODE, USER, REFRESH]) assert.ok(!out.includes(secret), `no secret in the output: ${secret.slice(0, 8)}`);
+  for (const secret of [STAGING_PASSWORD, CSRF, CSRF_COOKIE, SESSION, CODE, USER, REFRESH, WRONG]) assert.ok(!out.includes(secret), `no secret in the output: ${secret.slice(0, 8)}`);
+});
+
+test("staging Cloud: invalid_target is the only pass for the production MCP URI; a minted token or a different authorize error fails", async (t) => {
+  const minted = await smoke(await stagingCloud(t, { consent: "form", mintForeign: true }), { ...STAGING_ACCOUNT, SMOKE_HOSTED_BASE: STAGING_ORIGIN });
+  assert.strictEqual(minted.code, 1, minted.out);
+  assert.strictEqual(minted.status["invalid-target"], "fail", minted.out);
+  assert.match(minted.out, /FAIL invalid-target: the authorization server minted a token for https:\/\/cloud\.blowhorn\.ai\/mcp/);
+
+  const other = await smoke(await stagingCloud(t, { consent: "form", foreignError: "access_denied" }), { ...STAGING_ACCOUNT, SMOKE_HOSTED_BASE: STAGING_ORIGIN });
+  assert.strictEqual(other.code, 1, other.out);
+  assert.strictEqual(other.status["invalid-target"], "fail", other.out);
+  assert.match(other.out, /FAIL invalid-target: .*error=access_denied/);
+  assert.ok(!other.out.includes("PASS invalid-target"), other.out);
 });
 
 test("production Cloud does not use the staging password when the production password is unset", async (t) => {
