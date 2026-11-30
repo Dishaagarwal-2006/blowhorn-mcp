@@ -5,6 +5,20 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Hosted smoke: `getConnections` pages are held to a contract, a
+  `statusSummary` counted over the same filtered set as `connections` and
+  `totalCount` when `kind`, `status` or `type` is set (blowhorn-mcp#70). A
+  local schema, `hosted/schemas/get-connections-page.schema.json`, and a
+  helper, `hosted/scripts/connections-summary.js`, pin the shape and the sum.
+  The smoke calls `getConnections` unfiltered and with `kind` `["youtube"]`
+  (plus a status and a type the unfiltered list does not use, when the tool
+  lists those inputs): an unfiltered summary that does not sum to `totalCount`
+  fails, and a filtered summary that still counts every kind is a named skip
+  that cites blowhorn-mcp#70, because Cloud's `getConnectionsStatusSummary`
+  ignores the filters until Cloud ships the fix. The offline mock serves
+  valid `getConnections` pages. Nothing here ships in the npm launcher or
+  changes the gateway.
+
 ## 1.3.0
 
 - Docs, listings and skill: the hosted server lists 14 tools at Cloud 1.0.405,

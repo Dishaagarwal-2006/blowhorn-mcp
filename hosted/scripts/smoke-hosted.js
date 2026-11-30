@@ -15,9 +15,10 @@
  * metadata, /healthz, the unauthenticated 401 challenge on GET and POST /mcp,
  * dynamic client registration, and, only when a token or the test account
  * is in the environment, the signed-in MCP path through the official SDK
- * client. With the test account (and no MCP token) it signs in headlessly
- * with authorization code + PKCE for the registered client, catching the
- * code on the loopback redirect. A check whose input is missing, or that
+ * client, including the getConnections statusSummary contract (blowhorn-mcp#70,
+ * scripts/connections-summary.js). With the test account (and no MCP token)
+ * it signs in headlessly with authorization code + PKCE for the registered
+ * client, catching the code on the loopback redirect. A check whose input is missing, or that
  * needs a person (email verification, a Cloudflare challenge, a consent
  * page with no plain form), is skipped with the reason; any failure exits 1.
  *
@@ -40,6 +41,7 @@ import { OAuthClientInformationFullSchema, OAuthMetadataSchema } from "@modelcon
 import { DEFAULT_BASE, DEPLOYMENTS, VERSION } from "../src/proxy.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
 import { defaultUrl } from "./check-cloud-version.js";
+import { checkConnectionsPage, judgeFilteredPage } from "./connections-summary.js";
 import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, WRITE_SCOPE, WRITE_TOOLS, expectedToolsForCloudVersion, floorVersionRequiring } from "./hosted-tools.js";
 
 const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -76,6 +78,15 @@ export function gatewayWrongAudienceResource(kind) {
 function resultHasInvalidTarget(results) {
   return results.some((r) => /(?:^|[\s;])error="?invalid_target"?/i.test(r.detail ?? ""));
 }
+
+/** The tool whose page the connections-summary checks hold to the contract (blowhorn-mcp#70). */
+export const CONNECTIONS_TOOL = "getConnections";
+/** A page large enough to hold every connection of the test account, as in the issue's reproduction. */
+const CONNECTIONS_PAGE_SIZE = 50;
+/** A filter value no connection carries, for a status or type input that does not list its values. */
+const ABSENT_FILTER_VALUE = "blowhorn-smoke-absent";
+/** The note a known-defect skip carries: Cloud's summary ignores the filters. */
+const SUMMARY_BUG = "Cloud still counts every kind in statusSummary (blowhorn-mcp#70); the expected answer is zeros or an omitted summary";
 
 /** Tried in order for the one read tools/call. */
 const READ_CALLS = ["getEvents", "listContentItems"];
@@ -1017,6 +1028,107 @@ async function checkMediaQuota(ctx, label, client, tools) {
   }
 }
 
+/** The counts of a getConnections check as one line: counts only, never a connection id, name or token. */
+function connectionsCounts(c) {
+  return `totalCount=${c.totalCount ?? "(none)"} connections=${c.connections ?? "(none)"} ${c.summaryTotal === null ? "statusSummary omitted" : `statusSummaryTotal=${c.summaryTotal}`}`;
+}
+
+/** One getConnections call: { page } (the JSON payload) or { problem }. */
+async function callConnections(client, tool, args) {
+  try {
+    const result = await client.callTool({ name: tool.name, arguments: args });
+    if (result.isError) return { problem: `tools/call ${tool.name} returned isError` };
+    return { page: toolPayload(result) };
+  } catch (err) {
+    return { problem: `tools/call ${tool.name} failed: ${err?.message ?? err}` };
+  }
+}
+
+/** A filter input's value for the tool's own property schema: an array when the input is one, else a scalar. */
+const filterArgument = (prop, value) => (prop?.type === "array" ? [value] : value);
+
+/** A status or type no connection in the unfiltered answer uses: one of the input's enum values that is unused, else a clearly absent value. undefined when the enum has no unused value. */
+function unusedFilterValue(prop, used) {
+  const listed = prop?.items?.enum ?? prop?.enum;
+  if (!Array.isArray(listed)) return ABSENT_FILTER_VALUE;
+  return listed.find((v) => typeof v === "string" && !used.has(v));
+}
+
+/**
+ * getConnections: statusSummary is counted over the same filtered set as connections and totalCount
+ * (blowhorn-mcp#70). One call with no kind, status or type, then one each with kind ["youtube"] (the
+ * issue's reproduction) and a status and a type the unfiltered list does not use, each only when the
+ * tool's input schema lists that filter. Every page is held to schemas/get-connections-page.schema.json
+ * and scripts/connections-summary.js. Only counts are printed.
+ *
+ * An unfiltered summary that does not sum to totalCount fails. A filtered page whose summary still
+ * counts other connections is the known Cloud defect: a named skip, so one Cloud bug does not block
+ * unrelated releases. Any other shape, and an isError result, fails.
+ */
+async function checkConnectionsSummary(ctx, label, client, tools) {
+  const { report, env } = ctx;
+  const name = `${label}-connections-summary`;
+  const filterChecks = ["kind", "status", "type"].map((f) => `${name}-${f}`);
+  const tool = tools.find((t) => t.name === CONNECTIONS_TOOL);
+  const props = tool?.inputSchema?.properties ?? {};
+  const required = tool?.inputSchema?.required ?? [];
+  const organization = fromEnv(env, "organization");
+  const unmet = [...required.filter((r) => r !== "organizationId"), ...(required.includes("organizationId") && !organization ? ["organizationId"] : [])];
+  if (unmet.length) {
+    const why = `${CONNECTIONS_TOOL} needs ${unmet.join(", ")}; only organizationId can be supplied (${ENV_NAMES.organization.join(" or ")})`;
+    for (const n of [name, ...filterChecks]) report.skip(n, why);
+    return;
+  }
+  const base = { ...(organization && props.organizationId ? { organizationId: organization.value } : {}), ...(props.pageSize ? { pageSize: CONNECTIONS_PAGE_SIZE } : {}) };
+  const sent = (args) => `tools/call ${tool.name} ${Object.entries(args).filter(([k]) => k !== "organizationId").map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ")}`;
+
+  const unfiltered = await callConnections(client, tool, base);
+  let baseline;
+  if (unfiltered.problem) {
+    report.fail(name, unfiltered.problem);
+  } else {
+    const checked = checkConnectionsPage(unfiltered.page);
+    if (checked.ok) {
+      baseline = unfiltered.page;
+      report.pass(name, `${sent(base)} 200 ${connectionsCounts(checked)}: the summary counts the whole set`);
+    } else {
+      report.fail(name, `${sent(base)} ${connectionsCounts(checked)} (${checked.problems.join("; ")})`);
+    }
+  }
+
+  const used = {
+    status: new Set(Object.keys(baseline?.statusSummary ?? {})),
+    type: new Set((baseline?.connections ?? []).map((c) => c?.type).filter((v) => typeof v === "string")),
+  };
+  const filters = [
+    { input: "kind", value: "youtube", note: "the reproduction in blowhorn-mcp#70" },
+    { input: "status", value: unusedFilterValue(props.status, used.status), note: "a status the unfiltered list does not use" },
+    { input: "type", value: unusedFilterValue(props.type, used.type), note: "a type the unfiltered list does not use" },
+  ];
+  for (const { input, value, note } of filters) {
+    const check = `${name}-${input}`;
+    if (!props[input]) {
+      report.skip(check, `${tool.name} has no ${input} input, so no filtered call is made`);
+      continue;
+    }
+    if (value === undefined) {
+      report.skip(check, `every listed ${input} value is used by the unfiltered connections, so there is no empty match to ask for`);
+      continue;
+    }
+    const args = { ...base, [input]: filterArgument(props[input], value) };
+    const answer = await callConnections(client, tool, args);
+    if (answer.problem) {
+      report.fail(check, answer.problem);
+      continue;
+    }
+    const judged = judgeFilteredPage(answer.page, baseline);
+    const detail = `${sent(args)} (${note}) ${connectionsCounts(judged)}`;
+    if (judged.verdict === "pass") report.pass(check, `${detail}: the summary counts the filtered set`);
+    else if (judged.verdict === "known-bug") report.skip(check, `${detail}: ${SUMMARY_BUG}`);
+    else report.fail(check, `${detail} (${judged.problems.join("; ")})`);
+  }
+}
+
 /** One PNG pixel with no metadata (nothing to strip): what the optional upload step sends. */
 const PIXEL_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 
@@ -1188,6 +1300,8 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
       if (writeToken && quota && !quota.driveConnections.length) await checkMediaCreateWithoutDrive(ctx, label, client, tools, answers);
       if (writeToken) await checkMediaUpload(ctx, label, client, tools, quota);
     }
+
+    if (names.includes(CONNECTIONS_TOOL)) await checkConnectionsSummary(ctx, label, client, tools);
 
     const call = readCall(tools, fromEnv(env, "organization"));
     if (call.skip) {

@@ -68,12 +68,59 @@ const MEDIA_INPUTS = {
   completeMediaAsset: { properties: { organizationId: { type: "string" }, mediaAssetId: { type: "string" } }, required: ["organizationId", "mediaAssetId"] },
 };
 
+/** getConnections as Cloud derives it: the organization selector, the optional filters (arrays) and paging. */
+const CONNECTIONS_INPUT = {
+  properties: {
+    organizationId: { type: "string" },
+    kind: { type: "array", items: { type: "string" } },
+    status: { type: "array", items: { type: "string" } },
+    type: { type: "array", items: { type: "string" } },
+    page: { type: "integer" },
+    pageSize: { type: "integer" },
+  },
+  required: ["organizationId"],
+};
+
 const toolDefs = (names) =>
   names.map((name) => {
     if (typeof name === "object") return name;
     const media = MEDIA_INPUTS[name];
+    if (name === "getConnections") return { name, inputSchema: { type: "object", ...CONNECTIONS_INPUT } };
     return { name, inputSchema: { type: "object", properties: media?.properties ?? { organizationId: { type: "string" } }, required: media?.required ?? ["organizationId"] } };
   });
+
+const conn = (id, kind, status, type) => ({ id, kind, status, type });
+/** The account's connections the mock serves: some youtube, so a kind filter has matches. */
+const CONNECTIONS = [conn("c-1", "gdrive", "connected", "storage"), conn("c-2", "gdrive", "disconnected", "storage"), conn("c-3", "youtube", "connected", "social"), conn("c-4", "youtube", "connected", "social"), conn("c-5", "instagram", "not found", "social")];
+/** The account the issue reproduces: connections, none of them youtube. */
+const NO_YOUTUBE = CONNECTIONS.filter((c) => c.kind !== "youtube");
+/** The summary production answered with in blowhorn-mcp#70 for kind ["youtube"]. */
+const ISSUE_SUMMARY = { connected: 15, disconnected: 2, "not found": 1 };
+
+const countByStatus = (list) => list.reduce((out, c) => ({ ...out, [c.status]: (out[c.status] ?? 0) + 1 }), {});
+
+/**
+ * What getConnections answers: a ConnectionPage cut from the mock's connections. The contract is the
+ * default: the filters apply to the list, totalCount and statusSummary alike. `connectionsBug` breaks one
+ * thing: "unfiltered-summary" (the #70 defect: the summary counts every connection whatever the filter),
+ * "issue-summary" (that defect with the production counts), "no-sum" (even an unfiltered summary is off by
+ * one), or "invalid" (not a page). `connections` replaces the account's connections.
+ */
+function connectionsResult(params, options) {
+  const all = options.connections ?? CONNECTIONS;
+  const args = params.arguments ?? {};
+  const match = (c) => ["kind", "status", "type"].every((f) => !args[f]?.length || [].concat(args[f]).includes(c[f]));
+  const matched = all.filter(match);
+  const pageSize = args.pageSize ?? 25;
+  const page = args.page ?? 0;
+  const bug = options.connectionsBug;
+  if (bug === "invalid") return { connections: "none" };
+  let statusSummary = countByStatus(matched);
+  if (bug === "unfiltered-summary") statusSummary = countByStatus(all);
+  if (bug === "issue-summary" && matched.length !== all.length) statusSummary = ISSUE_SUMMARY;
+  if (bug === "no-sum") statusSummary = { ...statusSummary, connected: (statusSummary.connected ?? 0) + 1 };
+  return { connections: matched.slice(page * pageSize, (page + 1) * pageSize), totalCount: matched.length, page, pageSize, statusSummary };
+}
 
 /** What a media tool answers when it is let through: the quota with the mock's Drive connections, a pending asset with a session URL, a completed one. */
 function mediaResult(params, options) {
@@ -86,7 +133,9 @@ function mediaResult(params, options) {
 async function mcpAnswer(req, res, body, tools, options = {}) {
   const server = new Server({ name: "mock-cloud-mcp", version: "1" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefs(tools) }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({ content: [{ type: "text", text: JSON.stringify(params.name.includes("MediaAsset") ? mediaResult(params, options) : params) }] }));
+  const connectionsIsError = (params) => params.name === "getConnections" && options.connectionsIsError;
+  const answerFor = (params) => (params.name.includes("MediaAsset") ? mediaResult(params, options) : params.name === "getConnections" ? connectionsResult(params, options) : params);
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({ ...(connectionsIsError(params) ? { isError: true } : {}), content: [{ type: "text", text: JSON.stringify(answerFor(params)) }] }));
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     transport.close();
@@ -420,9 +469,115 @@ test("with every token: SDK initialize at 2025-11-25, the six read tools below t
   assert.match(out, /PASS mcp-token-tools-call: tools\/call getEvents 200/);
   assert.match(out, /legacy Cloud API token, not an MCP OAuth audience-bound token/);
   assert.match(out, /PASS wrong-audience: POST \/mcp initialize 401 WWW-Authenticate: Bearer error="invalid_token"/);
-  assert.deepStrictEqual(mock.state.calls, [{ name: "getEvents", arguments: { organizationId: "org-1" } }, { name: "getEvents", arguments: { organizationId: "org-1" } }]);
+  assert.deepStrictEqual(callsTo(mock, "getEvents"), [{ name: "getEvents", arguments: { organizationId: "org-1" } }, { name: "getEvents", arguments: { organizationId: "org-1" } }]);
+  assert.ok(mock.state.calls.every((c) => ["getEvents", "getConnections"].includes(c.name)), "only the read calls are made");
+  for (const p of ["mcp-token", "cloud-token"]) for (const check of ["", "-kind", "-status", "-type"]) assert.strictEqual(status[`${p}-connections-summary${check}`], "pass", `${p} ${check}\n${out}`);
   assert.ok(mock.seen.every((s) => s.ua === USER_AGENT), "the SDK traffic sends the smoke User-Agent too");
   for (const secret of [GOOD, LEGACY, WRONG]) assert.ok(!out.includes(secret), "no token in the output");
+});
+
+const CONNECTIONS_CHECKS = ["", "-kind", "-status", "-type"].map((c) => `mcp-token-connections-summary${c}`);
+const ORG = { SMOKE_HOSTED_TOKEN: GOOD, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" };
+
+test("getConnections summary: a correct unfiltered and filtered page pass, the filters are sent as arrays, counts only are printed (blowhorn-mcp#70)", async (t) => {
+  const mock = await production(t);
+  const { code, status, out } = await smoke(mock, ORG);
+  assert.strictEqual(code, 0, out);
+  for (const name of CONNECTIONS_CHECKS) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+  assert.match(out, /PASS mcp-token-connections-summary: tools\/call getConnections pageSize=50 200 totalCount=5 connections=5 statusSummaryTotal=5/);
+  assert.match(out, /PASS mcp-token-connections-summary-kind: tools\/call getConnections pageSize=50 kind=\["youtube"\] \(the reproduction in blowhorn-mcp#70\) totalCount=2 connections=2 statusSummaryTotal=2/);
+  assert.match(out, /PASS mcp-token-connections-summary-status: .*status=\["blowhorn-smoke-absent"\].* totalCount=0 connections=0 statusSummaryTotal=0/);
+  assert.match(out, /PASS mcp-token-connections-summary-type: .*type=\["blowhorn-smoke-absent"\].* totalCount=0 connections=0 statusSummaryTotal=0/);
+  assert.deepStrictEqual(callsTo(mock, "getConnections").map((c) => c.arguments), [
+    { organizationId: "org-1", pageSize: 50 },
+    { organizationId: "org-1", pageSize: 50, kind: ["youtube"] },
+    { organizationId: "org-1", pageSize: 50, status: ["blowhorn-smoke-absent"] },
+    { organizationId: "org-1", pageSize: 50, type: ["blowhorn-smoke-absent"] },
+  ]);
+  for (const id of CONNECTIONS.map((c) => c.id)) assert.ok(!out.includes(id), `no connection id (${id}) in the output`);
+});
+
+test("getConnections summary: the empty match for the issue's account (no youtube) is zeros, which passes", async (t) => {
+  const { code, status, out } = await smoke(await production(t, { connections: NO_YOUTUBE }), ORG);
+  assert.strictEqual(code, 0, out);
+  assert.strictEqual(status["mcp-token-connections-summary-kind"], "pass", out);
+  assert.match(out, /PASS mcp-token-connections-summary-kind: .* totalCount=0 connections=0 statusSummaryTotal=0/);
+});
+
+test("getConnections summary: the #70 shape (empty youtube list, totalCount 0, the unfiltered summary) is a named skip, not a failure", async (t) => {
+  for (const connectionsBug of ["unfiltered-summary", "issue-summary"]) {
+    const { code, status, out } = await smoke(await production(t, { connections: NO_YOUTUBE, connectionsBug }), ORG);
+    assert.strictEqual(code, 0, `${connectionsBug}\n${out}`);
+    assert.strictEqual(status["mcp-token-connections-summary"], "pass", out);
+    assert.strictEqual(status["mcp-token-connections-summary-kind"], "skip", out);
+    assert.match(out, /SKIP mcp-token-connections-summary-kind: .* totalCount=0 connections=0 statusSummaryTotal=\d+: Cloud still counts every kind in statusSummary \(blowhorn-mcp#70\); the expected answer is zeros or an omitted summary/);
+    assert.ok(!out.includes("FAIL"), out);
+  }
+});
+
+test("getConnections summary: a youtube filter with matches whose summary is still the unfiltered one is the same known skip", async (t) => {
+  const { code, status, out } = await smoke(await production(t, { connectionsBug: "unfiltered-summary" }), ORG);
+  assert.strictEqual(code, 0, out);
+  assert.strictEqual(status["mcp-token-connections-summary"], "pass", out);
+  for (const f of ["kind", "status", "type"]) assert.strictEqual(status[`mcp-token-connections-summary-${f}`], "skip", f);
+  assert.match(out, /SKIP mcp-token-connections-summary-kind: .* totalCount=2 connections=2 statusSummaryTotal=5: Cloud still counts every kind/);
+});
+
+test("getConnections summary: an unfiltered summary that does not sum to totalCount fails the run", async (t) => {
+  const { code, status, out } = await smoke(await production(t, { connectionsBug: "no-sum" }), ORG);
+  assert.strictEqual(code, 1, out);
+  assert.strictEqual(status["mcp-token-connections-summary"], "fail", out);
+  assert.match(out, /FAIL mcp-token-connections-summary: .*statusSummary sums to 6 but totalCount is 5/);
+});
+
+test("getConnections summary: a page that is not a ConnectionPage, and an isError result, fail", async (t) => {
+  const invalid = await smoke(await production(t, { connectionsBug: "invalid" }), ORG);
+  assert.strictEqual(invalid.code, 1, invalid.out);
+  for (const name of CONNECTIONS_CHECKS) assert.strictEqual(invalid.status[name], "fail", `${name}\n${invalid.out}`);
+  assert.match(invalid.out, /FAIL mcp-token-connections-summary: .*not a valid getConnections page/);
+  const isError = await smoke(await production(t, { connectionsIsError: true }), ORG);
+  assert.strictEqual(isError.code, 1, isError.out);
+  assert.match(isError.out, /FAIL mcp-token-connections-summary: tools\/call getConnections returned isError/);
+});
+
+test("getConnections summary: a tool with no kind, status or type input skips those calls with the reason and sends no unknown argument", async (t) => {
+  const bare = { name: "getConnections", inputSchema: { type: "object", properties: { organizationId: { type: "string" } }, required: ["organizationId"] } };
+  const tools = [...EXPECTED_TOOLS.filter((n) => n !== "getConnections"), bare];
+  const mock = await production(t, { tools });
+  const { code, status, out } = await smoke(mock, ORG);
+  assert.strictEqual(code, 0, out);
+  assert.strictEqual(status["mcp-token-connections-summary"], "pass", out);
+  for (const f of ["kind", "status", "type"]) {
+    assert.strictEqual(status[`mcp-token-connections-summary-${f}`], "skip", f);
+    assert.match(out, new RegExp(`SKIP mcp-token-connections-summary-${f}: getConnections has no ${f} input, so no filtered call is made`));
+  }
+  assert.deepStrictEqual(callsTo(mock, "getConnections").map((c) => c.arguments), [{ organizationId: "org-1" }]);
+});
+
+test("getConnections summary: an enum status or type picks a value the unfiltered list does not use, and skips when every value is used", async (t) => {
+  const withEnums = (statusEnum, typeEnum) => ({
+    name: "getConnections",
+    inputSchema: { type: "object", required: ["organizationId"], properties: { ...CONNECTIONS_INPUT.properties, status: { type: "array", items: { type: "string", enum: statusEnum } }, type: { type: "array", items: { type: "string", enum: typeEnum } } } },
+  });
+  const tools = (def) => [...EXPECTED_TOOLS.filter((n) => n !== "getConnections"), def];
+  const mock = await production(t, { tools: tools(withEnums(["connected", "disconnected", "not found", "registered"], ["storage", "social", "metrics"])) });
+  const { status, out } = await smoke(mock, ORG);
+  assert.strictEqual(status["mcp-token-connections-summary-status"], "pass", out);
+  assert.strictEqual(status["mcp-token-connections-summary-type"], "pass", out);
+  assert.deepStrictEqual(callsTo(mock, "getConnections").slice(2).map((c) => c.arguments), [{ organizationId: "org-1", pageSize: 50, status: ["registered"] }, { organizationId: "org-1", pageSize: 50, type: ["metrics"] }]);
+  const used = await smoke(await production(t, { tools: tools(withEnums(["connected", "disconnected", "not found"], ["storage", "social"])) }), ORG);
+  assert.strictEqual(used.status["mcp-token-connections-summary-status"], "skip", used.out);
+  assert.match(used.out, /SKIP mcp-token-connections-summary-status: every listed status value is used by the unfiltered connections/);
+  assert.strictEqual(used.code, 0, used.out);
+});
+
+test("getConnections summary: without an organization the checks skip with the reason, and make no call", async (t) => {
+  const mock = await production(t);
+  const { code, status, out } = await smoke(mock, { SMOKE_HOSTED_TOKEN: GOOD });
+  assert.strictEqual(code, 0, out);
+  for (const name of CONNECTIONS_CHECKS) assert.strictEqual(status[name], "skip", name);
+  assert.match(out, /SKIP mcp-token-connections-summary: getConnections needs organizationId; only organizationId can be supplied \(SMOKE_HOSTED_ORGANIZATION_ID or BLOWHORN_CLOUD_ORGANIZATION\)/);
+  assert.strictEqual(callsTo(mock, "getConnections").length, 0);
 });
 
 test("only the legacy token: that path runs and says the MCP OAuth path was skipped; no organization skips only the call", async (t) => {

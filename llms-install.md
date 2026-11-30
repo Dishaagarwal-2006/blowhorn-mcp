@@ -42,6 +42,14 @@ approval (`approved=false`, a pending request), and `createMediaAsset` and
 `completeMediaAsset` upload an image or video. None of them approve or
 publish. `updateContentItem` requires `expectedFingerprint`.
 
+`getConnections` answers a page with `connections`, `totalCount` and an
+optional `statusSummary`. When `kind`, `status` or `type` is set,
+`statusSummary` is counted over the same filtered set as `connections` and
+`totalCount` (its values add up to `totalCount`), and a filter that matches
+nothing returns `totalCount` 0 with a `statusSummary` of zeros or none.
+Until Cloud ships that for every filter, a filtered `statusSummary` can still
+count every kind (blowhorn-mcp#70): trust `totalCount` and `connections`.
+
 ## 3. Verify with a read-only prompt
 
 Ask:
