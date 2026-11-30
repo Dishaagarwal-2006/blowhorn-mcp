@@ -14,7 +14,7 @@ The hosted server exposes ten read tools, two approval-gated content write tools
 
 | Tool | What it returns |
 |------|-----------------|
-| `getConnections` | Connected profiles. |
+| `getConnections` | Connected profiles: `connections`, `totalCount` and `statusSummary`. With `kind`, `status` or `type` set, `statusSummary` counts the same filtered set as `totalCount` (a filter that matches nothing gives zeros or no summary). |
 | `getEvents` | Activity events. |
 | `getContentItem` | One content item. |
 | `listContentItems` | Content items. |

@@ -84,6 +84,15 @@ the [Blowhorn skill](skills/blowhorn/SKILL.md).
   same scope and upload an image or video through the person's Google Drive
   ([how](#upload-images-and-video)). The server cannot approve or publish.
   `updateContentItem` requires `expectedFingerprint` in its input.
+- **`getConnections` counts.** A page carries `connections`, `totalCount` and
+  an optional `statusSummary` (connections counted by status). When you set
+  `kind`, `status` or `type`, `statusSummary` is counted over the same
+  filtered set as `connections` and `totalCount`, so its values add up to
+  `totalCount`. A filter that matches nothing returns `totalCount` 0 and a
+  `statusSummary` of zeros, or none at all, never the counts of other kinds.
+  Until Cloud ships that for every filter, a filtered `statusSummary` can
+  still count every kind (blowhorn-mcp#70): read `totalCount` and
+  `connections` for the filtered answer.
 - **Sign-in.** Sign in with your Blowhorn account through OAuth when the
   client asks. The plugin's MCP file is only the hosted URL: no API keys, no
   headers and no variables.

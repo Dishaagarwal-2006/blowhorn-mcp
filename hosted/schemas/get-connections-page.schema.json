@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcp.blowhorn.ai/schemas/get-connections-page.schema.json",
+  "title": "GetConnectionsPage",
+  "description": "The page the hosted getConnections tool answers with. Cloud serves it; this repo only pins the contract on the public surface (blowhorn-mcp#70). totalCount is the number of connections that match the call's kind, status, type and name filters, not the page length. statusSummary, when present, counts those same filtered connections by status, so the sum of its values equals totalCount: it is computed from the same filtered set as connections and totalCount, never from the current page alone and never from the unfiltered set of connections. When a kind, status or type filter matches nothing, connections is empty, totalCount is 0, and statusSummary is omitted or holds only zeros. JSON Schema cannot express that sum, so scripts/connections-summary.js holds it, and the hosted smoke and its tests run both. Connection items are loosely typed on purpose: this is not a copy of meshery/schemas ConnectionPage.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["connections", "totalCount", "page", "pageSize"],
+  "properties": {
+    "connections": {
+      "type": "array",
+      "description": "The connections on this page, after the filters. Items are not specified here.",
+      "items": { "type": "object" }
+    },
+    "totalCount": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many connections match the filters, across every page."
+    },
+    "page": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The zero-based page number."
+    },
+    "pageSize": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The page size the answer was cut with."
+    },
+    "statusSummary": {
+      "type": "object",
+      "description": "Connections counted by status over the filtered set (the same set as totalCount), so the values sum to totalCount. Omitted, or all zeros, when the filters match nothing.",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    }
+  }
+}
