@@ -10,7 +10,7 @@ the hosted server at <https://mcp.blowhorn.ai/mcp>. The user signs in with a
 Blowhorn account through OAuth. The client registers itself, so there is no
 key to copy and no server to start.
 
-The hosted server exposes seven read tools and two approval-gated write tools:
+The hosted server exposes ten read tools, two approval-gated content write tools and two media upload tools:
 
 | Tool | What it returns |
 |------|-----------------|
@@ -23,6 +23,11 @@ The hosted server exposes seven read tools and two approval-gated write tools:
 | `getPlatformSessions` | Where each social account is signed in (takes `organizationId`). |
 | `insertContentItem` | Queues new content for human approval. Needs `content:write`; sets `approved=false` and a pending request; never publishes. |
 | `updateContentItem` | Queues an edit for human approval. Needs `content:write` and `expectedFingerprint`; never approves or publishes. |
+| `getMediaAssetQuota` | Upload limits, and `driveConnections`, the caller's own live Google Drive connections (empty when none). |
+| `listMediaAssets` | Uploaded media assets. |
+| `getMediaAsset` | One uploaded media asset. |
+| `createMediaAsset` | Starts an upload to the person's Google Drive and returns a one-file session URL. Needs `content:write` and a Drive connection. |
+| `completeMediaAsset` | Checks the uploaded file and makes the asset `ready`. Needs `content:write`. |
 
 ## How to work
 
@@ -34,6 +39,12 @@ The hosted server exposes seven read tools and two approval-gated write tools:
    `updateContentItem` queue content for human approval and never approve or
    publish it; `updateContentItem` requires `expectedFingerprint`. If asked to
    approve, schedule or publish, tell the user the server cannot, and stop.
+4. **Uploads go straight to Google Drive.** `createMediaAsset`, then `PUT` the
+   bytes to the session URL with no `Authorization` header, then
+   `completeMediaAsset`, then `insertContentItem` or `updateContentItem` with
+   `mediaAssetIds`. The session URL is a one-file grant: never store, log or
+   show it. If `driveConnections` is empty, tell the user to connect Google
+   Drive in the app and stop; never try to sign in to Google for them.
 
 ## If the Blowhorn tools are missing
 

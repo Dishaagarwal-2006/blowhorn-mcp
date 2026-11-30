@@ -32,13 +32,15 @@ secrets.
 
 Restart Cline (or reload the editor window). When Cline asks you to sign in
 to Blowhorn, do that. The `blowhorn` server should show as connected in
-Cline's MCP Servers view, with its tools listed. The hosted server has
-seven read tools, `getConnections`, `getEvents`, `getContentItem`,
-`listContentItems`, `listSchedules`, `getScheduleById` and
-`getPlatformSessions`, and two write tools, `insertContentItem` and
-`updateContentItem`. The writes need the `content:write` scope and only queue
-content for human approval (`approved=false`, a pending request); they do not
-approve or publish. `updateContentItem` requires `expectedFingerprint`.
+Cline's MCP Servers view, with its tools listed. At Cloud 1.0.405 and later
+the hosted server lists 14 tools. Ten read: `getConnections`, `getEvents`,
+`getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById`,
+`getPlatformSessions`, `getMediaAssetQuota`, `listMediaAssets` and
+`getMediaAsset`. Four write, and need the `content:write` scope:
+`insertContentItem` and `updateContentItem` only queue content for human
+approval (`approved=false`, a pending request), and `createMediaAsset` and
+`completeMediaAsset` upload an image or video. None of them approve or
+publish. `updateContentItem` requires `expectedFingerprint`.
 
 ## 3. Verify with a read-only prompt
 
@@ -47,6 +49,35 @@ Ask:
 > Show my Blowhorn connections.
 
 This only reads.
+
+## 4. Optional: upload an image or video
+
+Uploads need a Google Drive connection, which the person makes once in a
+browser through `GET /api/integrations/gdrive/authorize` on the same Cloud
+host they are signed in on. Do not try to sign in to Google or grant Drive
+access for them. Then:
+
+1. Call `getMediaAssetQuota`. `driveConnections` is the caller's own live Drive
+   connections (an empty array when there is none); if it is empty, stop and
+   ask the person to connect Drive. Read the limits there: images up to 20
+   MiB and videos up to 2 GiB by default, and a pending-upload cap per OAuth
+   client and per user (`429` `meshery_cloud-3882`, wait 60 seconds).
+2. Call `createMediaAsset` (`contentType`, `bytes`, `sha256`,
+   `locationStripped`, `backend` `gdrive`). `connectionId` is optional when
+   there is one Drive connection; with several, pass one `id` from
+   `driveConnections`.
+3. `PUT` the bytes to `upload.url` in one request with the `Content-Type` from
+   `upload.headers` and no `Authorization` header. Cloud is not in that path.
+   The URL is a one-file grant: never store it or log it.
+4. Call `completeMediaAsset`. Repeat it after a `409` `meshery_cloud-3881` (the
+   file is not in Drive yet); completing a `ready` asset again is `200`.
+5. Put the asset id in `mediaAssetIds` (at most 20 `ready` assets) of
+   `insertContentItem` or `updateContentItem`.
+
+A person still approves the content item; there is no hosted tool to approve
+or post. The limits and every error code, `meshery_cloud-3870` to
+`meshery_cloud-3882`, are in
+[the README](README.md#upload-images-and-video).
 
 ## If it does not connect
 

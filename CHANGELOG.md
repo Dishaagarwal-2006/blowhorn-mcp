@@ -5,6 +5,26 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Docs, listings and skill: the hosted server lists 14 tools at Cloud 1.0.405,
+  the previous nine plus the media tools `getMediaAssetQuota`,
+  `listMediaAssets`, `getMediaAsset`, `createMediaAsset` and
+  `completeMediaAsset`. README, `llms-install.md` and the skill document the
+  upload flow (a Google Drive connection made once, then create, `PUT` to the
+  Drive session with no `Authorization` header, complete, and
+  `mediaAssetIds` on a content item, which a person approves), the limits
+  and error codes `meshery_cloud-3870` to `meshery_cloud-3882`
+  (blowhorn-mcp#85).
+- Hosted smoke: the exact tool list has two floors above the pre-U6 set, U6
+  (production 1.0.397, staging 6560, nine tools) and media (production
+  1.0.405, staging 6568, fourteen). Write-scope refusals cover the media
+  writes, and at the media floor the smoke reads `getMediaAssetQuota`, checks
+  `createMediaAsset` when a content:write token has no Drive connection, and
+  has an optional upload step that is a named skip without a Drive-connected
+  account and `content:write`. `make check` also holds the floors to the
+  served operations.
+- Hosted: Cloud version parsing reads staging's `staging-latest` as newer
+  than every numbered staging build (unreadable versions still fail closed),
+  and the vendored meshery/schemas pin is v1.3.134.
 - Listing: the minimum app version is Blowhorn 2.18.1 (was 1.61.0), the first
   whose engine binary serves `blowhorn mcp-server`; the launcher has no Python
   route, so an older app is refused with the way to update it.

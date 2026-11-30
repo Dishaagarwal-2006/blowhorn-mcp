@@ -6,16 +6,19 @@
 your MCP client to the hosted server at <https://mcp.blowhorn.ai/mcp>. It is
 streamable HTTP. You sign in with your Blowhorn account through OAuth, and
 the client registers itself, so there is no key to copy and nothing to run
-on your own machine.
+on your own computer.
 
-The hosted server has seven read tools: `getConnections`, `getEvents`,
-`getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById` and
-`getPlatformSessions`. An agent can review your connected profiles, your
-activity, your content, your schedules and where each social account is
-signed in. It has two write tools, `insertContentItem` and
-`updateContentItem`, which need the `content:write` scope and only queue
-content for human approval (`approved=false`, a pending request); they do not
-approve or publish. Tool results never carry secrets.
+The hosted server lists 14 tools at Cloud 1.0.405 and later. Ten read:
+`getConnections`, `getEvents`, `getContentItem`, `listContentItems`,
+`listSchedules`, `getScheduleById`, `getPlatformSessions`,
+`getMediaAssetQuota`, `listMediaAssets` and `getMediaAsset`. An agent can
+review your connected profiles, your activity, your content, your schedules,
+where each social account is signed in and your uploaded media. Four write,
+and need the `content:write` scope: `insertContentItem` and
+`updateContentItem` only queue content for human approval (`approved=false`,
+a pending request), and `createMediaAsset` and `completeMediaAsset` upload an
+image or video (see [Upload images and video](#upload-images-and-video)).
+None of them approve or publish. Tool results never carry secrets.
 
 Reference: <https://blowhorn.ai/docs/reference/mcp-server/>.
 Setup notes: <https://blowhorn.ai/docs/how-to/set-up/connect-mcp-client/>.
@@ -70,14 +73,17 @@ This repo is also a Cursor and Grok Bot plugin (`.cursor-plugin/plugin.json`
 and `.cursor-plugin/mcp.json`). The plugin bundles the hosted MCP server and
 the [Blowhorn skill](skills/blowhorn/SKILL.md).
 
-- **Reads and approval-gated writes.** Seven read tools (`getConnections`,
+- **Reads and approval-gated writes.** Ten read tools (`getConnections`,
   `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`,
-  `getScheduleById` and `getPlatformSessions`) review profiles, activity,
-  content, schedules and platform sessions. Two write tools
+  `getScheduleById`, `getPlatformSessions`, `getMediaAssetQuota`,
+  `listMediaAssets` and `getMediaAsset`) review profiles, activity, content,
+  schedules, platform sessions and uploaded media. Two write tools
   (`insertContentItem` and `updateContentItem`) need the `content:write`
   scope and queue content for human approval (`approved=false`, a pending
-  request). The server cannot approve or publish. `updateContentItem`
-  requires `expectedFingerprint` in its input.
+  request). Two more (`createMediaAsset` and `completeMediaAsset`) need the
+  same scope and upload an image or video through the person's Google Drive
+  ([how](#upload-images-and-video)). The server cannot approve or publish.
+  `updateContentItem` requires `expectedFingerprint` in its input.
 - **Sign-in.** Sign in with your Blowhorn account through OAuth when the
   client asks. The plugin's MCP file is only the hosted URL: no API keys, no
   headers and no variables.
@@ -157,7 +163,93 @@ Register the hosted server as a [Remote MCP](https://docs.arcade.dev/en/operate/
 3. Under Advanced settings, choose OAuth2 authorization. Leave Client ID, Client Secret, Authorization URL and Token URL empty so Arcade uses dynamic client registration with PKCE, the same pattern as [Arcade's Atlassian remote MCP guide](https://docs.arcade.dev/en/operate/governance/remote-mcp-servers/atlassian).
 4. Save, complete the Blowhorn OAuth sign-in, then pick the tools in an MCP Gateway.
 
-The hosted reads are `getConnections`, `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById` and `getPlatformSessions`. `insertContentItem` and `updateContentItem` need the `content:write` scope and only queue content for human approval. This server offers tools only: no prompts, resources or sampling. This is a connection you add in your Arcade project. It is not a public Arcade catalog listing.
+The hosted reads are `getConnections`, `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById`, `getPlatformSessions`, `getMediaAssetQuota`, `listMediaAssets` and `getMediaAsset`. `insertContentItem` and `updateContentItem` need the `content:write` scope and only queue content for human approval. `createMediaAsset` and `completeMediaAsset` need the same scope and upload a file through the person's Google Drive. This server offers tools only: no prompts, resources or sampling. This is a connection you add in your Arcade project. It is not a public Arcade catalog listing.
+
+## Upload images and video
+
+An agent can attach an image or video to a content item. The bytes go from
+the agent straight to the person's own Google Drive; Cloud never carries
+them. The five media tools are `getMediaAssetQuota`, `listMediaAssets` and
+`getMediaAsset` (reads) and `createMediaAsset` and `completeMediaAsset`
+(writes, `content:write`). Only the `gdrive` backend is served.
+
+**Before the first upload.** The person connects Google Drive once, in a
+browser, through `GET /api/integrations/gdrive/authorize` on the same Cloud
+host they are signed in on (production and staging are different hosts, and a
+connection on one is not on the other). The agent cannot do this step and
+never signs in to Google.
+
+**The flow.**
+
+1. `getMediaAssetQuota` lists the limits below and `driveConnections`, the
+   caller's own live Drive connections (an empty array, never null, when there
+   is none). `connectionId` is optional on create: omitted, the caller's
+   single live Drive connection is used. None named and none exist is `404`
+   `meshery_cloud-3880`; several and none named is `400` `meshery_cloud-3871`,
+   so pass one `id` from `driveConnections`.
+2. `createMediaAsset` with `contentType`, `bytes`, `sha256`,
+   `locationStripped` (`false` unless the agent removed location metadata
+   before hashing) and `backend` `gdrive`. It answers a `pending` asset and an
+   `upload` object: a Google resumable session `url`, `headers` and
+   `expiresAt`.
+3. `PUT` the bytes to that session URL in one request, with the `Content-Type`
+   from `upload.headers` and **no `Authorization` header**. Cloud is not in
+   this path. The session URL is a one-file grant: never store it, log it or
+   put it in a content item.
+4. `completeMediaAsset` checks the stored file against the declared size, type
+   and SHA-256 and makes the asset `ready`. Completing a `ready` asset again
+   is `200` and changes nothing, so a retry is safe. A `409`
+   `meshery_cloud-3881` means the file is not in Drive yet: the asset stays
+   `pending`, retry after the upload finishes.
+5. `insertContentItem` or `updateContentItem` with `mediaAssetIds`: at most 20
+   distinct `ready` assets of the organization, or the write is `400`
+   `meshery_cloud-3879`.
+6. **A human approves.** There is no hosted approve or post tool, and
+   approval stays with a person in the app.
+
+`updateMediaAsset`, delete, download and the signed content relay are not
+hosted tools: changing retention can shorten it, which acts as a delete, and
+a download URL is a bearer grant that an AI app must not hold. A `rejected`
+or `expired` asset, or one past its `retainUntil`, answers `409`
+`meshery_cloud-3874` to a complete.
+
+**Limits** (defaults; `getMediaAssetQuota` is the source of truth for the
+caller):
+
+| Limit | Default |
+|-------|---------|
+| Content types | `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/heic`, `video/mp4`, `video/quicktime`, `video/webm` |
+| Largest image | 20 MiB |
+| Largest video | 2 GiB (the schema also caps one `PUT` at 5 GiB) |
+| Upload window | 86400 seconds from create |
+| Retention | 30 days by default, 90 days at most |
+| Storage per organization | 50 GiB (`bytesLimit`; 0 means no limit). `bytesUsed` is `null` when it could not be measured, never a made-up 0 |
+| Pending uploads | 10 per OAuth client and 25 per user (0 means no cap) |
+| Request rate (`media_assets`) | 10 requests per second, burst 200 |
+
+Past a pending cap, create answers `429` `meshery_cloud-3882` with
+`Retry-After: 60`. Complete or wait out the pending assets, then retry.
+
+**Errors** (`meshery_cloud-3870` to `meshery_cloud-3882`):
+
+| Code | HTTP | Meaning |
+|------|------|---------|
+| `meshery_cloud-3870` | 400 | The id in the path is not a UUID |
+| `meshery_cloud-3871` | 400 | Invalid payload, including several Drive connections with none named |
+| `meshery_cloud-3872` | 404 | Not found, or the caller is not a member of the organization |
+| `meshery_cloud-3873` | 409 | The upload would exceed `bytesLimit` |
+| `meshery_cloud-3874` | 409 | The asset's status does not accept the call |
+| `meshery_cloud-3875` | 409 | Complete rejected the file for its size, type or checksum (the file is trashed) |
+| `meshery_cloud-3876` | 502 | Google Drive refused or failed |
+| `meshery_cloud-3877` | 403 | The content URL signature is bad or has lapsed |
+| `meshery_cloud-3878` | 500 | A database, key or `SERVER_BASE_URL` failure |
+| `meshery_cloud-3879` | 400 | A `mediaAssetIds` entry is not a live `ready` asset of the organization |
+| `meshery_cloud-3880` | 404 | `connectionId` is not the caller's live Drive connection, or none was named and the caller has none |
+| `meshery_cloud-3881` | 409 | Complete while the file is not in Drive yet: retry |
+| `meshery_cloud-3882` | 429 | Too many pending uploads |
+
+A token without `content:write` is refused with `403` `insufficient_scope`
+before any of these.
 
 ## Example prompts
 
