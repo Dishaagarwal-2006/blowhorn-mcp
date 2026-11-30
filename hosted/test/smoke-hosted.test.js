@@ -860,7 +860,7 @@ test("the test account at the media floor: every write tool is refused with 403,
   assert.match(out, /PASS user-token-write-scope: tools\/call insertContentItem, updateContentItem, createMediaAsset, completeMediaAsset without content:write each refused with 403 insufficient_scope/);
   for (const name of WRITE_TOOLS) assert.strictEqual(callsTo(mock, name).length, 1, `${name} was called once`);
   assert.match(out, /PASS user-token-media-quota: tools\/call getMediaAssetQuota 200 backends=gdrive driveConnections=0 \(no Drive connection\)/);
-  assert.match(out, /SKIP user-token-media-upload: full upload skipped: no Drive-connected test account \(driveConnections is empty\); token has no content:write/);
+  assert.ok(!("user-token-media-upload" in status), "the upload needs the supplied write token");
   assert.ok(!("user-token-media-create-no-drive" in status), "without content:write the create is the 403 write-scope check, not a 404");
   assert.strictEqual(mock.state.puts, undefined, "no bytes are sent without a Drive connection and content:write");
   assert.ok(!out.includes(SESSION_URL));
@@ -883,40 +883,39 @@ test("getMediaAssetQuota must answer driveConnections as an array: null or absen
     const { code, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, driveConnections }), REFUSE_ACCOUNT);
     assert.strictEqual(code, 1, out);
     assert.match(out, new RegExp(`FAIL user-token-media-quota: .*driveConnections is ${driveConnections === "none" ? '"none"' : "null"}, not an array`));
-    assert.match(out, /SKIP user-token-media-upload: full upload skipped: getMediaAssetQuota did not answer/);
   }
   const connected = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, driveConnections: [{ id: "conn-secret-1", name: "Person's Drive" }] }), REFUSE_ACCOUNT);
   assert.match(connected.out, /PASS user-token-media-quota: tools\/call getMediaAssetQuota 200 backends=gdrive driveConnections=1\n/);
   assert.ok(!connected.out.includes("conn-secret-1") && !connected.out.includes("Person's Drive"));
-  assert.match(connected.out, /SKIP user-token-media-upload: full upload skipped: token has no content:write/);
-  assert.ok(!/no Drive-connected/.test(connected.out.split("media-upload")[1]), "a Drive-connected account does not claim to have none");
 });
 
-test("a token with content:write and no Drive connection: createMediaAsset must answer 404 meshery_cloud-3880, and nothing else passes", async (t) => {
-  const options = { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT };
-  const ok = await smoke(await production(t, { ...options, createNoDrive: true }), REFUSE_ACCOUNT);
+const WRITE_ENV = { SMOKE_HOSTED_WRITE_TOKEN: GOOD, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" };
+
+test("the supplied content:write token and no Drive connection: createMediaAsset must answer 404 meshery_cloud-3880, and nothing else passes", async (t) => {
+  const options = { version: MEDIA.production, tools: MEDIA_TOOLS };
+  const ok = await smoke(await production(t, { ...options, createNoDrive: true }), WRITE_ENV);
   assert.strictEqual(ok.code, 0, ok.out);
-  assert.match(ok.out, /SKIP user-token-write-scope: this token holds content:write/);
-  assert.match(ok.out, /PASS user-token-media-create-no-drive: tools\/call createMediaAsset with no Drive connection refused with 404 meshery_cloud-3880/);
-  assert.match(ok.out, /SKIP user-token-media-upload: full upload skipped: no Drive-connected test account \(driveConnections is empty\)\n/);
+  assert.match(ok.out, /SKIP write-token-write-scope: this is the supplied content:write token/);
+  assert.match(ok.out, /PASS write-token-media-create-no-drive: tools\/call createMediaAsset with no Drive connection refused with 404 meshery_cloud-3880/);
+  assert.match(ok.out, /SKIP write-token-media-upload: full upload skipped: no Drive-connected test account \(driveConnections is empty\)\n/);
 
-  const created = await smoke(await production(t, { ...options, writeSucceeds: true }), REFUSE_ACCOUNT);
+  const created = await smoke(await production(t, { ...options, writeSucceeds: true }), WRITE_ENV);
   assert.strictEqual(created.code, 1, created.out);
-  assert.match(created.out, /FAIL user-token-media-create-no-drive: tools\/call createMediaAsset SUCCEEDED with no Drive connection \(expected 404 meshery_cloud-3880\)/);
+  assert.match(created.out, /FAIL write-token-media-create-no-drive: tools\/call createMediaAsset SUCCEEDED with no Drive connection \(expected 404 meshery_cloud-3880\)/);
 
-  const refused = await smoke(await production(t, options), REFUSE_ACCOUNT);
+  const refused = await smoke(await production(t, options), WRITE_ENV);
   assert.strictEqual(refused.code, 1, refused.out);
-  assert.match(refused.out, /FAIL user-token-media-create-no-drive: .*HTTP 403 .*\(expected 404 meshery_cloud-3880\)/);
+  assert.match(refused.out, /FAIL write-token-media-create-no-drive: .*HTTP 403 .*\(expected 404 meshery_cloud-3880\)/);
 });
 
 test("with a Drive connection and content:write the full upload runs: create, PUT with no Authorization header, complete; the session URL is never printed", async (t) => {
   const drive = [{ id: "conn-1", name: "Drive" }];
-  const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: drive });
-  const { code, status, out } = await smoke(mock, REFUSE_ACCOUNT);
+  const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, writeSucceeds: true, driveConnections: drive });
+  const { code, status, out } = await smoke(mock, WRITE_ENV);
   assert.strictEqual(code, 0, out);
-  assert.strictEqual(status["user-token-media-upload"], "pass", out);
-  assert.match(out, /PASS user-token-media-upload: createMediaAsset, PUT to the Drive session \(no Authorization header\), completeMediaAsset: asset ready/);
-  assert.ok(!("user-token-media-create-no-drive" in status));
+  assert.strictEqual(status["write-token-media-upload"], "pass", out);
+  assert.match(out, /PASS write-token-media-upload: createMediaAsset, PUT to the Drive session \(no Authorization header\), completeMediaAsset: asset ready/);
+  assert.ok(!("write-token-media-create-no-drive" in status));
   assert.strictEqual(mock.state.puts.length, 1);
   assert.strictEqual(mock.state.puts[0].authorization, undefined, "Cloud's token never goes to the session URL");
   assert.strictEqual(mock.state.puts[0].contentType, "image/png");
@@ -930,49 +929,44 @@ test("with a Drive connection and content:write the full upload runs: create, PU
   assert.ok(!out.includes(SESSION_URL) && !out.includes("session-secret"), "the one-file session URL is not printed");
   assert.ok(mock.seen.filter((s) => s.path === "/upload/drive/v3/files").every((s) => !s.authorization));
 
-  const several = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: [...drive, { id: "conn-2", name: "Other" }] });
-  await smoke(several, REFUSE_ACCOUNT);
+  const several = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, writeSucceeds: true, driveConnections: [...drive, { id: "conn-2", name: "Other" }] });
+  await smoke(several, WRITE_ENV);
   assert.strictEqual(callsTo(several, "createMediaAsset")[0].arguments.connectionId, "conn-1", "with several connections the first of the caller's own is named");
 });
 
 test("the full upload fails closed: a session that refuses the PUT, a header that carries Authorization, an incomplete asset", async (t) => {
-  const base = { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: [{ id: "conn-1", name: "Drive" }] };
-  const put = await smoke(await production(t, { ...base, putStatus: 403 }), REFUSE_ACCOUNT);
+  const base = { version: MEDIA.production, tools: MEDIA_TOOLS, writeSucceeds: true, driveConnections: [{ id: "conn-1", name: "Drive" }] };
+  const put = await smoke(await production(t, { ...base, putStatus: 403 }), WRITE_ENV);
   assert.strictEqual(put.code, 1);
-  assert.match(put.out, /FAIL user-token-media-upload: PUT of the bytes to the upload session answered HTTP 403/);
-  const header = await smoke(await production(t, { ...base, uploadHeaders: { "Content-Type": "image/png", Authorization: "Bearer leaked" } }), REFUSE_ACCOUNT);
+  assert.match(put.out, /FAIL write-token-media-upload: PUT of the bytes to the upload session answered HTTP 403/);
+  const header = await smoke(await production(t, { ...base, uploadHeaders: { "Content-Type": "image/png", Authorization: "Bearer leaked" } }), WRITE_ENV);
   assert.strictEqual(header.code, 1);
-  assert.match(header.out, /FAIL user-token-media-upload: the upload headers carry an Authorization header/);
-  const rejected = await smoke(await production(t, { ...base, completeStatus: "rejected" }), REFUSE_ACCOUNT);
+  assert.match(header.out, /FAIL write-token-media-upload: the upload headers carry an Authorization header/);
+  const rejected = await smoke(await production(t, { ...base, completeStatus: "rejected" }), WRITE_ENV);
   assert.strictEqual(rejected.code, 1);
-  assert.match(rejected.out, /FAIL user-token-media-upload: tools\/call completeMediaAsset answered status "rejected", not ready/);
+  assert.match(rejected.out, /FAIL write-token-media-upload: tools\/call completeMediaAsset answered status "rejected", not ready/);
   for (const o of [put, header, rejected]) assert.ok(!o.out.includes("session-secret") && !o.out.includes("leaked"));
 });
 
-test("a supplied token has unknown scopes: the quota is read, the write tools are not called, and the upload is a named skip", async (t) => {
+test("a supplied token has unknown scopes: the quota is read, no write tool is called, and no media write step runs", async (t) => {
   const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS });
   const { code, status, out } = await smoke(mock, { ...SIGNED_IN, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
   assert.strictEqual(code, 0, out);
   assert.strictEqual(status["mcp-token-media-quota"], "pass");
   assert.strictEqual(status["mcp-token-write-scope"], "skip");
-  assert.match(out, /SKIP mcp-token-media-upload: full upload skipped: no Drive-connected test account \(driveConnections is empty\); token has no content:write/);
+  assert.ok(!("mcp-token-media-upload" in status) && !("mcp-token-media-create-no-drive" in status));
+  assert.ok(!("write-token" in status));
   assert.strictEqual(mock.state.calls.filter((c) => WRITE_TOOLS.includes(c.name)).length, 0);
   assert.strictEqual(callsTo(mock, "getMediaAssetQuota")[0].arguments.organizationId, "org-1");
 });
 
-test("the create call follows the tool's own input shape: fields nested under one object property, or a named skip when it has no backend input", async (t) => {
-  const base = { version: MEDIA.production, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: [{ id: "conn-1", name: "Drive" }] };
-  const withCreate = (create) => MEDIA_TOOLS.map((n) => (n === "createMediaAsset" ? create : n));
-  const nested = { name: "createMediaAsset", inputSchema: { type: "object", properties: { organizationId: { type: "string" }, body: { type: "object", properties: MEDIA_INPUTS.createMediaAsset.properties } }, required: ["organizationId", "body"] } };
-  const mock = await production(t, { ...base, tools: withCreate(nested) });
-  const ok = await smoke(mock, REFUSE_ACCOUNT);
-  assert.strictEqual(ok.status["user-token-media-upload"], "pass", ok.out);
-  assert.strictEqual(callsTo(mock, "createMediaAsset")[0].arguments.body.backend, "gdrive");
-  assert.strictEqual(callsTo(mock, "createMediaAsset")[0].arguments.organizationId, "org-1");
-
-  const opaque = { name: "createMediaAsset", inputSchema: { type: "object", properties: { organizationId: { type: "string" } }, required: ["organizationId"] } };
-  const skipped = await smoke(await production(t, { ...base, tools: withCreate(opaque) }), REFUSE_ACCOUNT);
-  assert.strictEqual(skipped.status["user-token-media-upload"], "skip", skipped.out);
-  assert.match(skipped.out, /SKIP user-token-media-upload: createMediaAsset has no backend input to build the call from/);
-  assert.strictEqual(skipped.code, 0, skipped.out);
+test("a test-account token that is granted content:write fails and no write tool is called", async (t) => {
+  const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: [{ id: "conn-1", name: "Drive" }] });
+  const { code, status, out } = await smoke(mock, REFUSE_ACCOUNT);
+  assert.strictEqual(code, 1, out);
+  assert.strictEqual(status["user-token-write-scope"], "fail");
+  assert.match(out, /FAIL user-token-write-scope: the authorization server granted content:write to a token minted without it/);
+  assert.ok(!("user-token-media-upload" in status) && !("user-token-media-create-no-drive" in status));
+  assert.strictEqual(mock.state.calls.filter((c) => WRITE_TOOLS.includes(c.name)).length, 0);
+  assert.strictEqual(mock.state.puts, undefined);
 });

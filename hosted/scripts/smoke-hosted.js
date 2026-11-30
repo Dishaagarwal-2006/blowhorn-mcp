@@ -85,6 +85,7 @@ const ACCEPT = "application/json, text/event-stream";
 export const ENV_NAMES = Object.freeze({
   base: ["SMOKE_HOSTED_BASE"],
   mcpToken: ["SMOKE_HOSTED_TOKEN", "BLOWHORN_MCP_TOKEN"],
+  writeToken: ["SMOKE_HOSTED_WRITE_TOKEN"],
   cloudToken: ["BLOWHORN_CLOUD_TOKEN"],
   wrongAudToken: ["SMOKE_HOSTED_WRONG_AUD_TOKEN"],
   organization: ["SMOKE_HOSTED_ORGANIZATION_ID", "BLOWHORN_CLOUD_ORGANIZATION"],
@@ -966,14 +967,12 @@ function toolPayload(result) {
   }
 }
 
-/** The tool's own properties filled with `fields`, nested under the one object property that holds them when the schema has no flat fields. */
+/** The tool's own properties filled with `fields`, flat beside the organization selector. */
 function toolInput(tool, organization, fields, probe) {
   const props = tool.inputSchema?.properties ?? {};
   const out = {};
   if (organization && props.organizationId) out.organizationId = organization.value;
   if (props[probe]) return { arguments: { ...out, ...fields } };
-  const holder = Object.entries(props).find(([, v]) => v?.type === "object" && v.properties?.[probe]);
-  if (holder) return { arguments: { ...out, [holder[0]]: fields } };
   return { skip: `${tool.name} has no ${probe} input to build the call from` };
 }
 
@@ -1060,13 +1059,12 @@ async function checkMediaCreateWithoutDrive(ctx, label, client, tools, seen) {
  * with either missing it is a named skip. The session URL is a one-file bearer grant: it is added to the
  * redaction set and never printed. Nothing here signs in to Google or consents to Drive.
  */
-async function checkMediaUpload(ctx, label, client, tools, quota, hasWrite) {
+async function checkMediaUpload(ctx, label, client, tools, quota) {
   const { report, env, secrets } = ctx;
   const name = `${label}-media-upload`;
   const unmet = [];
   if (!quota) unmet.push(`${MEDIA_QUOTA_TOOL} did not answer`);
   else if (!quota.driveConnections.length) unmet.push("no Drive-connected test account (driveConnections is empty)");
-  if (!hasWrite) unmet.push(`token has no ${WRITE_SCOPE} (granted scopes are not known to include it)`);
   if (unmet.length) return report.skip(name, `full upload skipped: ${unmet.join("; ")}`);
   const create = tools.find((t) => t.name === MEDIA_CREATE_TOOL);
   const complete = tools.find((t) => t.name === "completeMediaAsset");
@@ -1083,7 +1081,7 @@ async function checkMediaUpload(ctx, label, client, tools, quota, hasWrite) {
     const created = await client.callTool({ name: create.name, arguments: made.arguments });
     const doc = toolPayload(created);
     upload = doc?.upload;
-    assetId = doc?.asset?.id ?? doc?.mediaAsset?.id ?? doc?.id;
+    assetId = doc?.asset?.id;
     if (typeof upload?.url === "string") secrets.add(upload.url);
     if (created.isError || typeof upload?.url !== "string" || typeof assetId !== "string") return report.fail(name, `tools/call ${create.name} did not return a pending asset and an upload URL`);
   } catch (err) {
@@ -1099,16 +1097,15 @@ async function checkMediaUpload(ctx, label, client, tools, quota, hasWrite) {
   }
   if (target.protocol !== "https:") return report.fail(name, "the upload URL is not https");
   try {
-    const put = await ctx.fetch(upload.url, { method: upload.method === "PUT" || !upload.method ? "PUT" : upload.method, headers: { ...headers, "User-Agent": USER_AGENT }, body: PIXEL_PNG, redirect: "error" });
+    const put = await ctx.fetch(upload.url, { method: "PUT", headers: { ...headers, "User-Agent": USER_AGENT }, body: PIXEL_PNG, redirect: "error" });
     if (!put.ok) return report.fail(name, `PUT of the bytes to the upload session answered HTTP ${put.status}`);
   } catch (err) {
     return report.fail(name, `PUT of the bytes to the upload session failed: ${String(err?.message ?? err).replaceAll(upload.url, "(session URL)")}`);
   }
-  const idKey = Object.keys(complete.inputSchema?.properties ?? {}).find((k) => /mediaAssetId/i.test(k)) ?? "mediaAssetId";
   try {
-    const done = await client.callTool({ name: complete.name, arguments: { ...(organization && complete.inputSchema?.properties?.organizationId ? { organizationId: organization.value } : {}), [idKey]: assetId } });
+    const done = await client.callTool({ name: complete.name, arguments: { ...(organization && complete.inputSchema?.properties?.organizationId ? { organizationId: organization.value } : {}), mediaAssetId: assetId } });
     const asset = toolPayload(done);
-    const status = asset?.status ?? asset?.asset?.status;
+    const status = asset?.status;
     if (done.isError || status !== "ready") return report.fail(name, `tools/call ${complete.name} answered status ${JSON.stringify(status ?? null)}, not ready`);
     report.pass(name, `createMediaAsset, PUT to the Drive session (no Authorization header), completeMediaAsset: asset ready`);
   } catch (err) {
@@ -1120,10 +1117,11 @@ async function checkMediaUpload(ctx, label, client, tools, quota, hasWrite) {
  * initialize, tools/list and one read tools/call through the official SDK client with a static Bearer header.
  * tools/list must equal the exact set for the live Cloud version. `withoutWriteScope` says the token was
  * minted without content:write, so every write tool is also called and must be refused. `scope` is the
- * scope string the authorization server granted, when known: a token whose scope names content:write is
- * not refused-checked, and is the only kind the media create and upload steps run for.
+ * scope string the authorization server granted, when known: a token minted without content:write whose
+ * granted scope names it fails, and its write tools are not called. `writeToken` declares a token supplied
+ * with content:write: it is the only kind the media create and upload steps run for.
  */
-export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false, scope } = {}) {
+export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false, scope, writeToken = false } = {}) {
   const { base, report, env } = ctx;
   const answers = [];
   const fetch = async (input, init) => {
@@ -1171,13 +1169,15 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; Cloud ${ctx.cloud.kind} ${expected.version})`);
     else report.pass(`${label}-tools-list`, `${detail} (Cloud ${ctx.cloud.kind} ${expected.version})`);
 
-    const hasWrite = hasScope(scope, WRITE_SCOPE);
+    const overGranted = withoutWriteScope && hasScope(scope, WRITE_SCOPE);
     const writeTools = WRITE_TOOLS.filter((n) => expected.required.includes(n));
-    if (withoutWriteScope && !hasWrite) {
+    if (overGranted) {
+      report.fail(`${label}-write-scope`, `the authorization server granted ${WRITE_SCOPE} to a token minted without it (granted scope: ${scope}); no write tool was called`);
+    } else if (withoutWriteScope) {
       if (writeTools.length) await checkWriteScope(ctx, label, client, tools, answers, writeTools);
       else report.skip(`${label}-write-scope`, `Cloud ${ctx.cloud.kind} ${expected.version} is below the write-tool floor ${floorVersionRequiring(ctx.cloud.kind, WRITE_TOOLS[0])}; no write tools to refuse`);
-    } else if (hasWrite) {
-      report.skip(`${label}-write-scope`, `this token holds ${WRITE_SCOPE}, so a write tool is not refused; the media steps below use it`);
+    } else if (writeToken) {
+      report.skip(`${label}-write-scope`, `this is the supplied ${WRITE_SCOPE} token, so a write tool is not refused; the media steps below use it`);
     } else {
       report.skip(`${label}-write-scope`, `this token's scopes are not known to be without ${WRITE_SCOPE}; only the test-account sign-in is checked`);
     }
@@ -1185,8 +1185,8 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     // The media floor: the quota says whether this account has a Drive connection, which decides what the create and upload can do.
     if (expected.required.includes(MEDIA_QUOTA_TOOL)) {
       const quota = await checkMediaQuota(ctx, label, client, tools);
-      if (hasWrite && quota && !quota.driveConnections.length) await checkMediaCreateWithoutDrive(ctx, label, client, tools, answers);
-      await checkMediaUpload(ctx, label, client, tools, quota, hasWrite);
+      if (writeToken && quota && !quota.driveConnections.length) await checkMediaCreateWithoutDrive(ctx, label, client, tools, answers);
+      if (writeToken) await checkMediaUpload(ctx, label, client, tools, quota);
     }
 
     const call = readCall(tools, fromEnv(env, "organization"));
@@ -1271,12 +1271,13 @@ export async function checkWrongAudience(ctx, token) {
 export async function run({ base: rawBase, env = process.env, fetch: fetchImpl = globalThis.fetch, write = (line) => process.stdout.write(`${line}\n`), now = () => new Date() } = {}) {
   const base = normalizeBase(rawBase ?? fromEnv(env, "base")?.value ?? PUBLIC_ORIGIN);
   const mcpToken = fromEnv(env, "mcpToken");
+  const writeToken = fromEnv(env, "writeToken");
   const cloudToken = fromEnv(env, "cloudToken");
   const wrongAud = fromEnv(env, "wrongAudToken");
   const email = fromEnv(env, "testEmail");
   const productionPassword = fromEnv(env, "testPassword");
   const stagingPassword = fromEnv(env, "testPasswordStaging");
-  const secrets = new Set([mcpToken, cloudToken, wrongAud, productionPassword, stagingPassword].filter(Boolean).map((t) => t.value));
+  const secrets = new Set([mcpToken, writeToken, cloudToken, wrongAud, productionPassword, stagingPassword].filter(Boolean).map((t) => t.value));
   const report = new Report(write, secrets);
   const ctx = { base, env, fetch: smokeFetch(fetchImpl), report, secrets, now };
 
@@ -1302,6 +1303,10 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
     await step("mcp-token", () => checkSignedIn(ctx, "mcp-token", mcpToken.value));
   } else {
     report.skip("mcp-token", `MCP OAuth token path skipped: ${ENV_NAMES.mcpToken.join(" and ")} are unset (need a user token bound to aud ${base}/mcp)`);
+  }
+  if (writeToken) {
+    report.note(`write token path: ${writeToken.name} (declared to hold ${WRITE_SCOPE}; runs the media create and upload steps)`);
+    await step("write-token", () => checkSignedIn(ctx, "write-token", writeToken.value, { writeToken: true }));
   }
   const issuerOrigin = as?.authorization_endpoint ? new URL(as.authorization_endpoint).origin : undefined;
   const pin = issuerOrigin ? testAccountIssuer(issuerOrigin) : null;
@@ -1361,6 +1366,7 @@ servers and registers one OAuth client named "${CLIENT_NAME_PREFIX} <UTC time>".
 
   --base URL                     origin to test (default ${PUBLIC_ORIGIN}, or SMOKE_HOSTED_BASE)
   SMOKE_HOSTED_TOKEN             MCP OAuth user token for aud <base>/mcp (or BLOWHORN_MCP_TOKEN)
+  SMOKE_HOSTED_WRITE_TOKEN       optional token holding content:write: runs the media create and upload steps
   BLOWHORN_CLOUD_TOKEN           legacy Cloud API token, checked as its own path
   SMOKE_HOSTED_WRONG_AUD_TOKEN   a token for another audience, must be refused
   SMOKE_HOSTED_ORGANIZATION_ID   organizationId for the read tools/call (or BLOWHORN_CLOUD_ORGANIZATION)
