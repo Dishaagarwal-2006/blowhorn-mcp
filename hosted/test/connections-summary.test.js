@@ -65,6 +65,11 @@ test("empty match, the #70 shape: totalCount 0 with a non-zero summary is reject
   assert.strictEqual(judgeFilteredPage(buggy, undefined).verdict, "known-bug", "an empty match with a positive summary is the bug even with no unfiltered page to compare");
 });
 
+test("an empty list with totalCount above 0 and a wrong summary fails, it is not the #70 skip", () => {
+  const odd = { connections: [], totalCount: 3, page: 0, pageSize: 50, statusSummary: { connected: 18 } };
+  assert.strictEqual(judgeFilteredPage(odd, undefined).verdict, "fail");
+});
+
 test("empty match: totalCount 0 with an omitted or all-zero summary is accepted", () => {
   const empty = { connections: [], totalCount: 0, page: 0, pageSize: 50 };
   for (const doc of [empty, { ...empty, statusSummary: {} }, { ...empty, statusSummary: { connected: 0, disconnected: 0 } }]) {

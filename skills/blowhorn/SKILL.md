@@ -14,7 +14,7 @@ The hosted server exposes ten read tools, two approval-gated content write tools
 
 | Tool | What it returns |
 |------|-----------------|
-| `getConnections` | Connected profiles: `connections`, `totalCount` and `statusSummary`. With `kind`, `status` or `type` set, `statusSummary` counts the same filtered set as `totalCount` (a filter that matches nothing gives zeros or no summary). |
+| `getConnections` | Connected profiles: `connections`, `totalCount` and `statusSummary`. With `kind`, `status` or `type` set, `statusSummary` counts the same filtered set as `totalCount` (a filter that matches nothing gives zeros or no summary). Until Cloud ships that, a filtered `statusSummary` can still count every kind (blowhorn-mcp#70): trust `totalCount` and `connections`. |
 | `getEvents` | Activity events. |
 | `getContentItem` | One content item. |
 | `listContentItems` | Content items. |

@@ -67,7 +67,7 @@ const sameSummary = (a, b) => {
  * caller got with no filter. verdict is:
  *   "pass"      the contract holds;
  *   "known-bug" a valid page whose summary does not sum to totalCount where the filter matched
- *               nothing (totalCount 0 or an empty list), or where the summary is the unfiltered one:
+ * nothing (totalCount 0), or where the summary is the unfiltered one:
  *               the defect blowhorn-mcp#70 reports, which Cloud still has to fix;
  *   "fail"      any other shape or inconsistency.
  * The unfiltered page is judged by checkConnectionsPage alone: an inconsistency there is never "known".
@@ -79,7 +79,7 @@ export function judgeFilteredPage(page, unfilteredPage) {
   if (pageShapeProblems(page).length) return { verdict: "fail", ...checked };
   // The shape is valid, so what is wrong is the summary (or a list longer than totalCount).
   const summaryWrong = checked.summaryTotal !== checked.totalCount && checked.connections <= checked.totalCount;
-  const matchedNothing = checked.totalCount === 0 || checked.connections === 0;
+  const matchedNothing = checked.totalCount === 0;
   const isUnfilteredSummary = Boolean(unfilteredPage?.statusSummary) && sameSummary(page.statusSummary, unfilteredPage.statusSummary);
   if (summaryWrong && checked.summaryTotal > 0 && (matchedNothing || isUnfilteredSummary)) return { verdict: "known-bug", ...checked };
   return { verdict: "fail", ...checked };
