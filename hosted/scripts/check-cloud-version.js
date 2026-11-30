@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
  * Compares a live Cloud /api/system/version payload to a minimum version.
- * Production reports production-vX.Y.Z; staging reports staging-N. The
+ * Production reports production-vX.Y.Z; staging reports staging-N or, while it
+ * tracks its moving head, staging-latest. The
  * default URL is production Cloud. This script is the only place this
  * repository names that version endpoint, so listing files and skills can
  * point here instead of repeating the hostname.
@@ -22,7 +23,9 @@ const STAGING_URL = "https://staging-cloud.layer5.io/api/system/version";
 /**
  * Parse a Cloud version string of the kind's shape.
  * Production accepts production-vX.Y.Z or X.Y.Z and returns [major, minor, patch].
- * Staging accepts staging-N or N and returns [N].
+ * Staging accepts staging-N or N and returns [N], and staging-latest, which is the moving head of
+ * staging and so newer than every numbered build: it returns [Infinity] and meets every numeric
+ * floor. Only the full "staging-latest" is read; a bare "latest" is not a version.
  * Returns null when the string is not that kind.
  */
 export function parseCloudVersion(kind, raw) {
@@ -33,6 +36,7 @@ export function parseCloudVersion(kind, raw) {
     return [Number(m[1]), Number(m[2]), Number(m[3])];
   }
   if (kind === "staging") {
+    if (text === "staging-latest") return [Infinity];
     const m = text.match(/^(?:staging-)?(\d+)$/);
     if (!m) return null;
     return [Number(m[1])];
@@ -60,12 +64,13 @@ export function assessCloudVersion({ kind, payload, min }) {
   const liveRaw = payload && typeof payload === "object" ? payload.version : undefined;
   const live = parseCloudVersion(kind, liveRaw);
   const expected = parseCloudVersion(kind, min);
-  if (!expected) {
+  // A minimum is a build to reach, never the moving head: staging-latest would pass nothing but itself.
+  if (!expected || !expected.every(Number.isFinite)) {
     return {
       ok: false,
       live: liveRaw,
       min,
-      message: `minimum '${min}' is not a ${kind} Cloud version (production is X.Y.Z or production-vX.Y.Z; staging is N or staging-N)`,
+      message: `minimum '${min}' is not a ${kind} Cloud version (production is X.Y.Z or production-vX.Y.Z; staging is N or staging-N, and a minimum must be numeric)`,
     };
   }
   if (liveRaw === undefined || liveRaw === "") {

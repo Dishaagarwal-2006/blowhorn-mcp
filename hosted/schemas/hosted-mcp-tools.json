@@ -1,5 +1,5 @@
 {
-  "$comment": "The MCP tool catalog the hosted smoke expects from Cloud, per Cloud version. Source of the contract: meshery/schemas docs/mcp-operation-contract.md (the x-mcp annotations), which annotates 11 operations. Read by scripts/hosted-tools.js; the smoke fails on any missing or extra tool.",
+  "$comment": "The MCP tool catalog the hosted smoke expects from Cloud, per Cloud version. Source of the contract: meshery/schemas docs/mcp-operation-contract.md (the x-mcp annotations), which annotates 16 operations. Read by scripts/hosted-tools.js; the smoke fails on any missing or extra tool. `floors` is ordered from lowest to highest: a live Cloud version gets the highest floor it meets, and `belowFloor` when it meets none. Each floor lists its full required and optional sets, and each one contains the one before it.",
   "operations": [
     { "name": "listContentItems", "access": "read", "served": true },
     { "name": "getContentItem", "access": "read", "served": true },
@@ -10,19 +10,32 @@
     { "name": "getPlatformSessions", "access": "read", "served": true },
     { "name": "insertContentItem", "access": "write", "scope": "content:write", "served": true },
     { "name": "updateContentItem", "access": "write", "scope": "content:write", "served": true },
+    { "name": "getMediaAssetQuota", "access": "read", "served": true },
+    { "name": "listMediaAssets", "access": "read", "served": true },
+    { "name": "getMediaAsset", "access": "read", "served": true },
+    { "name": "createMediaAsset", "access": "write", "scope": "content:write", "served": true },
+    { "name": "completeMediaAsset", "access": "write", "scope": "content:write", "served": true },
     { "name": "getUser", "access": "read", "served": false, "note": "contract-only: Cloud does not serve it yet; never require it in a floor until a Cloud version does" },
     { "name": "getFeaturesByOrganization", "access": "read", "served": false, "note": "contract-only: Cloud does not serve it yet; never require it in a floor until a Cloud version does" }
   ],
-  "floors": {
-    "production": "1.0.397",
-    "staging": "6560"
-  },
   "belowFloor": {
     "required": ["listContentItems", "getContentItem", "getEvents", "getConnections", "listSchedules", "getScheduleById"],
     "optional": ["getPlatformSessions"]
   },
-  "atFloor": {
-    "required": ["listContentItems", "getContentItem", "getEvents", "getConnections", "listSchedules", "getScheduleById", "getPlatformSessions", "insertContentItem", "updateContentItem"],
-    "optional": []
-  }
+  "floors": [
+    {
+      "name": "U6",
+      "production": "1.0.397",
+      "staging": "6560",
+      "required": ["listContentItems", "getContentItem", "getEvents", "getConnections", "listSchedules", "getScheduleById", "getPlatformSessions", "insertContentItem", "updateContentItem"],
+      "optional": []
+    },
+    {
+      "name": "media",
+      "production": "1.0.405",
+      "staging": "6568",
+      "required": ["listContentItems", "getContentItem", "getEvents", "getConnections", "listSchedules", "getScheduleById", "getPlatformSessions", "insertContentItem", "updateContentItem", "getMediaAssetQuota", "listMediaAssets", "getMediaAsset", "createMediaAsset", "completeMediaAsset"],
+      "optional": []
+    }
+  ]
 }

@@ -14,7 +14,8 @@ test("the vendored tree matches SOURCES.json and holds only the ErrorDefinition 
   assert.deepStrictEqual(sources.sources[0].files.map((f) => f.path), ["schemas/dist/ErrorDefinition.schema.json"]);
   assert.deepStrictEqual(sources.sources[1].files.map((f) => f.path), ["schemas/constructs/v1beta2/core/api.yml"]);
   assert.strictEqual(sources.sources[1].repo, "meshery/schemas");
-  assert.strictEqual(sources.sources[1].ref, "4c16367330b22359523b5dd87e39d2c29b140c4d");
+  assert.strictEqual(sources.sources[1].sourcePr, "meshery/schemas v1.3.134");
+  assert.strictEqual(sources.sources[1].ref, "1a230b3fd93ea6a8e8c2ccbbab0df804da2e44dc");
   assert.ok(fs.existsSync(vendored("meshery", "schemas/constructs/v1beta2/core/api.yml")));
   assert.ok(fs.existsSync(vendored("blowhorn", "schemas/dist/ErrorDefinition.schema.json")));
   assert.throws(() => source(sources, "nonexistent"), VendorError);

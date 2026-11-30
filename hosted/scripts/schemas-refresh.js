@@ -39,11 +39,12 @@ export const SOURCES = [
     roots: ["schemas/dist/ErrorDefinition.schema.json"],
   },
   {
-    // v1.3.126 (lightweight tag): OrganizationSelectionRequiredError, the 409 body
-    // Cloud answers when a caller with several organizations names none.
+    // v1.3.134 (lightweight tag): OrganizationSelectionRequiredError, the 409 body
+    // Cloud answers when a caller with several organizations names none, and the
+    // media asset operations Cloud 1.0.405 serves.
     repo: "meshery/schemas",
-    ref: "4c16367330b22359523b5dd87e39d2c29b140c4d",
-    sourcePr: "meshery/schemas v1.3.126",
+    ref: "1a230b3fd93ea6a8e8c2ccbbab0df804da2e44dc",
+    sourcePr: "meshery/schemas v1.3.134",
     dir: "meshery",
     roots: ["schemas/constructs/v1beta2/core/api.yml"],
   },

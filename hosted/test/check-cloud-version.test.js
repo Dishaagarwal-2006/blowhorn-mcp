@@ -29,6 +29,18 @@ test("parseCloudVersion accepts staging-N and plain N", () => {
   assert.equal(parseCloudVersion("staging", "1.0.394"), null);
 });
 
+test("parseCloudVersion reads staging-latest as newer than every numbered staging build, and nothing else like it", () => {
+  assert.deepEqual(parseCloudVersion("staging", "staging-latest"), [Infinity]);
+  assert.deepEqual(parseCloudVersion("staging", " staging-latest\n"), [Infinity]);
+  assert.equal(compareCloudVersion(parseCloudVersion("staging", "staging-latest"), parseCloudVersion("staging", "staging-999999")), 1);
+  assert.equal(compareCloudVersion(parseCloudVersion("staging", "staging-latest"), parseCloudVersion("staging", "staging-latest")), 0);
+  for (const bad of ["latest", "staging-Latest", "staging-latest2", "staging-latest-1", "staging-", "staging-1.0", "staging-latestt", "", undefined, null]) {
+    assert.equal(parseCloudVersion("staging", bad), null, String(bad));
+  }
+  assert.equal(parseCloudVersion("production", "staging-latest"), null, "production never reads staging-latest");
+  assert.equal(parseCloudVersion("production", "production-vlatest"), null);
+});
+
 test("compareCloudVersion orders by component", () => {
   assert.equal(compareCloudVersion([1, 0, 394], [1, 0, 394]), 0);
   assert.equal(compareCloudVersion([1, 0, 395], [1, 0, 394]), 1);
@@ -59,6 +71,24 @@ test("assessCloudVersion meets, misses and rejects a bad payload", () => {
 
   const stagingOk = assessCloudVersion({ kind: "staging", payload: { version: "staging-6547" }, min: "6540" });
   assert.equal(stagingOk.ok, true);
+
+  const latest = assessCloudVersion({ kind: "staging", payload: { version: "staging-latest" }, min: "6568" });
+  assert.equal(latest.ok, true);
+  assert.match(latest.message, /staging-latest meets the minimum 6568/);
+
+  // The minimum is a build to reach: the moving head is not one, so it is refused rather than passing nothing but itself.
+  const latestMin = assessCloudVersion({ kind: "staging", payload: { version: "staging-6547" }, min: "staging-latest" });
+  assert.equal(latestMin.ok, false);
+  assert.match(latestMin.message, /minimum 'staging-latest' is not a staging Cloud version/);
+
+  // Unreadable live versions still fail closed.
+  for (const version of ["latest", "staging-", "staging-latest-2", "production-v1.0.405"]) {
+    const bad = assessCloudVersion({ kind: "staging", payload: { version }, min: "6568" });
+    assert.equal(bad.ok, false, version);
+    assert.match(bad.message, /is not a staging Cloud version/);
+  }
+  const prod = assessCloudVersion({ kind: "production", payload: { version: "staging-latest" }, min: "1.0.405" });
+  assert.equal(prod.ok, false);
 });
 
 test("parseArgs requires --min and defaults the production URL", () => {
