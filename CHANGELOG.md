@@ -5,6 +5,8 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+## 1.3.0
+
 - Docs, listings and skill: the hosted server lists 14 tools at Cloud 1.0.405,
   the previous nine plus the media tools `getMediaAssetQuota`,
   `listMediaAssets`, `getMediaAsset`, `createMediaAsset` and
@@ -17,11 +19,12 @@ launcher's, which every listing file follows.
 - Hosted smoke: the exact tool list has two floors above the pre-U6 set, U6
   (production 1.0.397, staging 6560, nine tools) and media (production
   1.0.405, staging 6568, fourteen). Write-scope refusals cover the media
-  writes, and at the media floor the smoke reads `getMediaAssetQuota`, checks
-  `createMediaAsset` when a content:write token has no Drive connection, and
-  has an optional upload step that is a named skip without a Drive-connected
-  account and `content:write`. `make check` also holds the floors to the
-  served operations.
+  writes. A test-account token that is granted `content:write` without
+  requesting it fails. Media-write steps (404 `meshery_cloud-3880` with no
+  Drive connection, and the optional full upload) run only from an explicitly
+  supplied write-token input. The optional upload step is a named skip
+  without a Drive-connected account and `content:write`. `make check` also
+  holds the floors to the served operations.
 - Hosted: Cloud version parsing reads staging's `staging-latest` as newer
   than every numbered staging build (unreadable versions still fail closed),
   and the vendored meshery/schemas pin is v1.3.134.
