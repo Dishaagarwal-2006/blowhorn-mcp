@@ -40,7 +40,7 @@ import { OAuthClientInformationFullSchema, OAuthMetadataSchema } from "@modelcon
 import { DEFAULT_BASE, DEPLOYMENTS, VERSION } from "../src/proxy.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
 import { defaultUrl } from "./check-cloud-version.js";
-import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, TOOLS_CONTRACT, WRITE_SCOPE, WRITE_TOOLS, expectedToolsForCloudVersion } from "./hosted-tools.js";
+import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, WRITE_SCOPE, WRITE_TOOLS, expectedToolsForCloudVersion, floorVersionRequiring } from "./hosted-tools.js";
 
 const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PRM_SCHEMA = JSON.parse(readFileSync(path.join(HOSTED, "schemas", "protected-resource.schema.json"), "utf8"));
@@ -859,6 +859,7 @@ export async function obtainUserToken(ctx, as, clientId, email, password, { reso
       return undefined;
     }
     report.pass("user-token", detail);
+    if (typeof doc.scope === "string") (ctx.scopes ??= new Map()).set(doc.access_token, doc.scope);
     return doc.access_token;
   } finally {
     await loopback.close();
@@ -921,40 +922,215 @@ function markedArguments(tool, organization) {
   return out;
 }
 
+/** Whether a granted scope string (space separated) names `scope`. */
+const hasScope = (granted, scope) => typeof granted === "string" && granted.split(/\s+/).includes(scope);
+
 /**
- * The token has no content:write, so a write tool must be refused with RFC 6750 403
- * insufficient_scope. Anything else, a success above all, fails.
+ * The token has no content:write, so every write tool Cloud lists at this version must be refused
+ * with RFC 6750 403 insufficient_scope. Anything else, a success above all, fails.
  */
-async function checkWriteScope(ctx, label, client, tools, seen) {
+async function checkWriteScope(ctx, label, client, tools, seen, writeTools) {
   const { report, env } = ctx;
   const name = `${label}-write-scope`;
-  const tool = tools.find((t) => t.name === WRITE_TOOLS[0]);
-  if (!tool) return report.fail(name, `${WRITE_TOOLS[0]} is not listed, so the write refusal cannot be checked`);
-  seen.length = 0;
-  let outcome;
+  const problems = [];
+  for (const toolName of writeTools) {
+    const tool = tools.find((t) => t.name === toolName);
+    if (!tool) {
+      problems.push(`${toolName} is not listed, so its refusal cannot be checked`);
+      continue;
+    }
+    seen.length = 0;
+    let why;
+    try {
+      const result = await client.callTool({ name: tool.name, arguments: markedArguments(tool, fromEnv(env, "organization")) });
+      why = result.isError ? "returned HTTP 200 with an isError result, not a 403" : `SUCCEEDED without ${WRITE_SCOPE}`;
+    } catch (err) {
+      const answer = seen.at(-1);
+      const refused = answer?.status === 403 && (/insufficient_scope/i.test(answer.challenge) || /insufficient_scope/i.test(String(err?.message)));
+      if (!refused) why = `failed: HTTP ${answer?.status ?? "(none)"} ${String(err?.message ?? err).slice(0, 160)}`;
+    }
+    if (why) problems.push(`tools/call ${tool.name} ${why} (expected 403 insufficient_scope)`);
+  }
+  if (problems.length) report.fail(name, problems.join("; "));
+  else report.pass(name, `tools/call ${writeTools.join(", ")} without ${WRITE_SCOPE} each refused with 403 insufficient_scope`);
+}
+
+/** The JSON a tool result carries: structuredContent, else the first text block parsed as JSON. */
+function toolPayload(result) {
+  if (result?.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+  const text = result?.content?.find((c) => c.type === "text")?.text;
   try {
-    const result = await client.callTool({ name: tool.name, arguments: markedArguments(tool, fromEnv(env, "organization")) });
-    outcome = { ok: false, why: result.isError ? "returned HTTP 200 with an isError result, not a 403" : "SUCCEEDED without content:write" };
+    return text ? JSON.parse(text) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The tool's own properties filled with `fields`, nested under the one object property that holds them when the schema has no flat fields. */
+function toolInput(tool, organization, fields, probe) {
+  const props = tool.inputSchema?.properties ?? {};
+  const out = {};
+  if (organization && props.organizationId) out.organizationId = organization.value;
+  if (props[probe]) return { arguments: { ...out, ...fields } };
+  const holder = Object.entries(props).find(([, v]) => v?.type === "object" && v.properties?.[probe]);
+  if (holder) return { arguments: { ...out, [holder[0]]: fields } };
+  return { skip: `${tool.name} has no ${probe} input to build the call from` };
+}
+
+/**
+ * getMediaAssetQuota: the limits and the caller's own live Drive connections. driveConnections must be
+ * an array (empty, never null, when there is none): that array is the signal for whether this
+ * account can upload. Only the count is printed. Returns { driveConnections } or undefined after failing.
+ */
+async function checkMediaQuota(ctx, label, client, tools) {
+  const { report, env } = ctx;
+  const name = `${label}-media-quota`;
+  const tool = tools.find((t) => t.name === MEDIA_QUOTA_TOOL);
+  if (!tool) {
+    report.fail(name, `${MEDIA_QUOTA_TOOL} is not listed, so the quota cannot be read`);
+    return undefined;
+  }
+  const organization = fromEnv(env, "organization");
+  const required = tool.inputSchema?.required ?? [];
+  const unmet = [...required.filter((r) => r !== "organizationId"), ...(required.includes("organizationId") && !organization ? ["organizationId"] : [])];
+  if (unmet.length) {
+    report.skip(name, `${MEDIA_QUOTA_TOOL} needs ${unmet.join(", ")}; only organizationId can be supplied (${ENV_NAMES.organization.join(" or ")})`);
+    return undefined;
+  }
+  const args = organization && tool.inputSchema?.properties?.organizationId ? { organizationId: organization.value } : {};
+  try {
+    const result = await client.callTool({ name: tool.name, arguments: args });
+    if (result.isError) {
+      report.fail(name, `tools/call ${tool.name} returned isError`);
+      return undefined;
+    }
+    const quota = toolPayload(result);
+    if (!quota || !Array.isArray(quota.driveConnections)) {
+      report.fail(name, `tools/call ${tool.name} 200 but driveConnections is ${JSON.stringify(quota?.driveConnections ?? null)}, not an array (empty when the caller has no Drive connection, never null)`);
+      return undefined;
+    }
+    const backends = Array.isArray(quota.backends) ? quota.backends.join(",") : "(none)";
+    report.pass(name, `tools/call ${tool.name} 200 backends=${backends} driveConnections=${quota.driveConnections.length}${quota.driveConnections.length ? "" : " (no Drive connection)"}`);
+    return { driveConnections: quota.driveConnections };
+  } catch (err) {
+    report.fail(name, `tools/call ${tool.name} failed: ${err?.message ?? err}`);
+    return undefined;
+  }
+}
+
+/** One PNG pixel with no metadata (nothing to strip): what the optional upload step sends. */
+const PIXEL_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+/** A createMediaAsset payload for PIXEL_PNG on the Drive backend. */
+const pixelPayload = () => ({
+  contentType: "image/png",
+  bytes: PIXEL_PNG.length,
+  sha256: createHash("sha256").update(PIXEL_PNG).digest("hex"),
+  locationStripped: true,
+  backend: "gdrive",
+  name: "blowhorn-smoke-pixel.png",
+});
+
+/**
+ * A token that holds content:write on an account with no Drive connection: createMediaAsset, naming no
+ * connection, must answer 404 with meshery_cloud-3880 (no live Drive connection), and nothing is created.
+ */
+async function checkMediaCreateWithoutDrive(ctx, label, client, tools, seen) {
+  const { report, env } = ctx;
+  const name = `${label}-media-create-no-drive`;
+  const tool = tools.find((t) => t.name === MEDIA_CREATE_TOOL);
+  if (!tool) return report.fail(name, `${MEDIA_CREATE_TOOL} is not listed`);
+  const input = toolInput(tool, fromEnv(env, "organization"), pixelPayload(), "backend");
+  if (input.skip) return report.skip(name, input.skip);
+  seen.length = 0;
+  try {
+    const result = await client.callTool({ name: tool.name, arguments: input.arguments });
+    report.fail(name, `tools/call ${tool.name} ${result.isError ? "returned HTTP 200 with an isError result" : "SUCCEEDED"} with no Drive connection (expected 404 meshery_cloud-3880)`);
   } catch (err) {
     const answer = seen.at(-1);
-    const refused = answer?.status === 403 && (/insufficient_scope/i.test(answer.challenge) || /insufficient_scope/i.test(String(err?.message)));
-    outcome = refused ? { ok: true } : { ok: false, why: `failed: HTTP ${answer?.status ?? "(none)"} ${String(err?.message ?? err).slice(0, 160)}` };
+    const refused = answer?.status === 404 && /meshery_cloud-3880/.test(`${answer.body}${err?.message ?? ""}`);
+    if (refused) report.pass(name, `tools/call ${tool.name} with no Drive connection refused with 404 meshery_cloud-3880`);
+    else report.fail(name, `tools/call ${tool.name} failed: HTTP ${answer?.status ?? "(none)"} ${String(err?.message ?? err).slice(0, 160)} (expected 404 meshery_cloud-3880)`);
   }
-  if (outcome.ok) report.pass(name, `tools/call ${tool.name} without ${WRITE_SCOPE} refused with 403 insufficient_scope`);
-  else report.fail(name, `tools/call ${tool.name} ${outcome.why} (expected 403 insufficient_scope)`);
+}
+
+/**
+ * The full upload: createMediaAsset, PUT the pixel to the Drive session URL (no Authorization header; Cloud
+ * is not in the path), completeMediaAsset. It needs a Drive-connected account and a token with content:write;
+ * with either missing it is a named skip. The session URL is a one-file bearer grant: it is added to the
+ * redaction set and never printed. Nothing here signs in to Google or consents to Drive.
+ */
+async function checkMediaUpload(ctx, label, client, tools, quota, hasWrite) {
+  const { report, env, secrets } = ctx;
+  const name = `${label}-media-upload`;
+  const unmet = [];
+  if (!quota) unmet.push(`${MEDIA_QUOTA_TOOL} did not answer`);
+  else if (!quota.driveConnections.length) unmet.push("no Drive-connected test account (driveConnections is empty)");
+  if (!hasWrite) unmet.push(`token has no ${WRITE_SCOPE} (granted scopes are not known to include it)`);
+  if (unmet.length) return report.skip(name, `full upload skipped: ${unmet.join("; ")}`);
+  const create = tools.find((t) => t.name === MEDIA_CREATE_TOOL);
+  const complete = tools.find((t) => t.name === "completeMediaAsset");
+  if (!create || !complete) return report.fail(name, `${MEDIA_CREATE_TOOL} and completeMediaAsset must both be listed`);
+  const organization = fromEnv(env, "organization");
+  const payload = pixelPayload();
+  // Several Drive connections and none named is a 400: name the first of the caller's own.
+  const connectionId = quota.driveConnections.length > 1 ? quota.driveConnections[0]?.id : undefined;
+  const made = toolInput(create, organization, connectionId ? { ...payload, connectionId } : payload, "backend");
+  if (made.skip) return report.skip(name, made.skip);
+  let upload;
+  let assetId;
+  try {
+    const created = await client.callTool({ name: create.name, arguments: made.arguments });
+    const doc = toolPayload(created);
+    upload = doc?.upload;
+    assetId = doc?.asset?.id ?? doc?.mediaAsset?.id ?? doc?.id;
+    if (typeof upload?.url === "string") secrets.add(upload.url);
+    if (created.isError || typeof upload?.url !== "string" || typeof assetId !== "string") return report.fail(name, `tools/call ${create.name} did not return a pending asset and an upload URL`);
+  } catch (err) {
+    return report.fail(name, `tools/call ${create.name} failed: ${err?.message ?? err}`);
+  }
+  const headers = upload.headers && typeof upload.headers === "object" ? upload.headers : {};
+  if (Object.keys(headers).some((h) => h.toLowerCase() === "authorization")) return report.fail(name, "the upload headers carry an Authorization header; the session URL is the whole grant");
+  let target;
+  try {
+    target = new URL(upload.url);
+  } catch {
+    return report.fail(name, "the upload URL is not a URL");
+  }
+  if (target.protocol !== "https:") return report.fail(name, "the upload URL is not https");
+  try {
+    const put = await ctx.fetch(upload.url, { method: upload.method === "PUT" || !upload.method ? "PUT" : upload.method, headers: { ...headers, "User-Agent": USER_AGENT }, body: PIXEL_PNG, redirect: "error" });
+    if (!put.ok) return report.fail(name, `PUT of the bytes to the upload session answered HTTP ${put.status}`);
+  } catch (err) {
+    return report.fail(name, `PUT of the bytes to the upload session failed: ${String(err?.message ?? err).replaceAll(upload.url, "(session URL)")}`);
+  }
+  const idKey = Object.keys(complete.inputSchema?.properties ?? {}).find((k) => /mediaAssetId/i.test(k)) ?? "mediaAssetId";
+  try {
+    const done = await client.callTool({ name: complete.name, arguments: { ...(organization && complete.inputSchema?.properties?.organizationId ? { organizationId: organization.value } : {}), [idKey]: assetId } });
+    const asset = toolPayload(done);
+    const status = asset?.status ?? asset?.asset?.status;
+    if (done.isError || status !== "ready") return report.fail(name, `tools/call ${complete.name} answered status ${JSON.stringify(status ?? null)}, not ready`);
+    report.pass(name, `createMediaAsset, PUT to the Drive session (no Authorization header), completeMediaAsset: asset ready`);
+  } catch (err) {
+    report.fail(name, `tools/call ${complete.name} failed: ${err?.message ?? err}`);
+  }
 }
 
 /**
  * initialize, tools/list and one read tools/call through the official SDK client with a static Bearer header.
  * tools/list must equal the exact set for the live Cloud version. `withoutWriteScope` says the token was
- * minted without content:write, so a write tool is also called and must be refused.
+ * minted without content:write, so every write tool is also called and must be refused. `scope` is the
+ * scope string the authorization server granted, when known: a token whose scope names content:write is
+ * not refused-checked, and is the only kind the media create and upload steps run for.
  */
-export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false } = {}) {
+export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false, scope } = {}) {
   const { base, report, env } = ctx;
   const answers = [];
   const fetch = async (input, init) => {
     const res = await ctx.fetch(input, init);
-    if (typeof init?.body === "string" && init.body.includes('"tools/call"')) answers.push({ status: res.status, challenge: res.headers.get("WWW-Authenticate") ?? "" });
+    if (typeof init?.body === "string" && init.body.includes('"tools/call"')) {
+      answers.push({ status: res.status, challenge: res.headers.get("WWW-Authenticate") ?? "", body: res.ok ? "" : await res.clone().text().catch(() => "") });
+    }
     return res;
   };
   const client = new Client({ name: CLIENT_NAME_PREFIX, version: VERSION });
@@ -989,17 +1165,28 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     const extra = names.filter((n) => !expected.required.includes(n) && !expected.optional.includes(n));
     // Tools that take the organization selector must carry it: tenancy is Cloud's, chosen per call by the client.
     const selected = (n) => expected.required.includes(n) || expected.optional.includes(n);
-    const mustSelect = expected.atFloor ? (n) => selected(n) && (n === "getPlatformSessions" || WRITE_TOOLS.includes(n)) : (n) => expected.optional.includes(n);
+    const mustSelect = expected.floor ? (n) => selected(n) && (n === "getPlatformSessions" || WRITE_TOOLS.includes(n)) : (n) => expected.optional.includes(n);
     const noSelector = tools.filter((t) => mustSelect(t.name) && !t.inputSchema?.properties?.organizationId).map((t) => t.name);
     const why = [missing.length && `missing ${missing.join(",")}`, extra.length && `extra ${extra.join(",")}`, noSelector.length && `no organizationId on ${noSelector.join(",")}`].filter(Boolean);
     if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; Cloud ${ctx.cloud.kind} ${expected.version})`);
     else report.pass(`${label}-tools-list`, `${detail} (Cloud ${ctx.cloud.kind} ${expected.version})`);
 
-    if (withoutWriteScope) {
-      if (expected.atFloor) await checkWriteScope(ctx, label, client, tools, answers);
-      else report.skip(`${label}-write-scope`, `Cloud ${ctx.cloud.kind} ${expected.version} is below the write-tool floor ${TOOLS_CONTRACT.floors[ctx.cloud.kind]}; no write tools to refuse`);
+    const hasWrite = hasScope(scope, WRITE_SCOPE);
+    const writeTools = WRITE_TOOLS.filter((n) => expected.required.includes(n));
+    if (withoutWriteScope && !hasWrite) {
+      if (writeTools.length) await checkWriteScope(ctx, label, client, tools, answers, writeTools);
+      else report.skip(`${label}-write-scope`, `Cloud ${ctx.cloud.kind} ${expected.version} is below the write-tool floor ${floorVersionRequiring(ctx.cloud.kind, WRITE_TOOLS[0])}; no write tools to refuse`);
+    } else if (hasWrite) {
+      report.skip(`${label}-write-scope`, `this token holds ${WRITE_SCOPE}, so a write tool is not refused; the media steps below use it`);
     } else {
       report.skip(`${label}-write-scope`, `this token's scopes are not known to be without ${WRITE_SCOPE}; only the test-account sign-in is checked`);
+    }
+
+    // The media floor: the quota says whether this account has a Drive connection, which decides what the create and upload can do.
+    if (expected.required.includes(MEDIA_QUOTA_TOOL)) {
+      const quota = await checkMediaQuota(ctx, label, client, tools);
+      if (hasWrite && quota && !quota.driveConnections.length) await checkMediaCreateWithoutDrive(ctx, label, client, tools, answers);
+      await checkMediaUpload(ctx, label, client, tools, quota, hasWrite);
     }
 
     const call = readCall(tools, fromEnv(env, "organization"));
@@ -1135,7 +1322,7 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   } else if (!registered) report.skip("user-token", "test account sign-in skipped: no client_id, the dcr check failed");
   else {
     userToken = await step("user-token", () => obtainUserToken(ctx, as, registered.clientId, email, password));
-    if (userToken) await step("user-token-initialize", () => checkSignedIn(ctx, "user-token", userToken, { withoutWriteScope: true }));
+    if (userToken) await step("user-token-initialize", () => checkSignedIn(ctx, "user-token", userToken, { withoutWriteScope: true, scope: ctx.scopes?.get(userToken) }));
   }
   if (wrongAud) await step("wrong-audience", () => checkWrongAudience(ctx, wrongAud.value));
   else if (userToken) {

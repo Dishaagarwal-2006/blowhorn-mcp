@@ -18,7 +18,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_BASE } from "../src/proxy.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
-import { WRITE_TOOLS, expectedToolsForCloudVersion } from "../scripts/hosted-tools.js";
+import { TOOLS_CONTRACT, WRITE_TOOLS, expectedToolsForCloudVersion } from "../scripts/hosted-tools.js";
+import { toolsContractProblems } from "../scripts/tools-contract.js";
 import { CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, OPTIONAL_TOOLS, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, USER_AGENT, WRONG_AUDIENCE_RESOURCE, run } from "../scripts/smoke-hosted.js";
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "smoke-hosted.js");
@@ -43,19 +44,49 @@ const STAGING_CLOUD = "https://staging-cloud.layer5.io";
 const STAGING_ORIGIN = "https://mcp-staging.blowhorn.ai";
 
 const U6_TOOLS = [...EXPECTED_TOOLS, "getPlatformSessions", "insertContentItem", "updateContentItem"];
+const MEDIA_READ_TOOLS = ["getMediaAssetQuota", "listMediaAssets", "getMediaAsset"];
+const MEDIA_WRITE_TOOLS = ["createMediaAsset", "completeMediaAsset"];
+const MEDIA_TOOLS = [...U6_TOOLS, ...MEDIA_READ_TOOLS, ...MEDIA_WRITE_TOOLS];
 const PRE_U6 = { production: "production-v1.0.396", staging: "staging-6559" };
 const U6 = { production: "production-v1.0.397", staging: "staging-6560" };
+/** The last build below the media floor, and the first at it. */
+const PRE_MEDIA = { production: "production-v1.0.404", staging: "staging-6567" };
+const MEDIA = { production: "production-v1.0.405", staging: "staging-6568" };
+const WRITE_GRANT = "openid offline_access content:read content:write";
+/** A Google resumable session URL: a one-file bearer grant that must never reach the output or carry a credential. */
+const SESSION_URL = "https://upload.example.test/upload/drive/v3/files?upload_id=session-secret-0123456789";
 
 const LOOPBACK_ORIGIN = new URL(REDIRECT_URI).origin;
 const NO_TOKENS = Object.fromEntries(Object.values(ENV_NAMES).flat().map((n) => [n, ""]));
 
-const toolDefs = (names) =>
-  names.map((name) => (typeof name === "object" ? name : { name, inputSchema: { type: "object", properties: { organizationId: { type: "string" } }, required: ["organizationId"] } }));
+/** The input schemas of the two media writes, as Cloud derives them from the schema: the payload fields flat, beside the organization selector. */
+const MEDIA_INPUTS = {
+  createMediaAsset: {
+    properties: { organizationId: { type: "string" }, contentType: { type: "string" }, bytes: { type: "integer" }, sha256: { type: "string" }, locationStripped: { type: "boolean" }, backend: { type: "string" }, name: { type: "string" }, connectionId: { type: "string" } },
+    required: ["organizationId", "contentType", "bytes", "sha256", "locationStripped", "backend"],
+  },
+  completeMediaAsset: { properties: { organizationId: { type: "string" }, mediaAssetId: { type: "string" } }, required: ["organizationId", "mediaAssetId"] },
+};
 
-async function mcpAnswer(req, res, body, tools) {
+const toolDefs = (names) =>
+  names.map((name) => {
+    if (typeof name === "object") return name;
+    const media = MEDIA_INPUTS[name];
+    return { name, inputSchema: { type: "object", properties: media?.properties ?? { organizationId: { type: "string" } }, required: media?.required ?? ["organizationId"] } };
+  });
+
+/** What a media tool answers when it is let through: the quota with the mock's Drive connections, a pending asset with a session URL, a completed one. */
+function mediaResult(params, options) {
+  if (params.name === "getMediaAssetQuota") return { backends: ["gdrive"], contentTypes: ["image/png"], bytesUsed: null, driveConnections: "driveConnections" in options ? options.driveConnections : [] };
+  if (params.name === "createMediaAsset") return { asset: { id: "asset-1", status: "pending" }, upload: { method: "PUT", url: SESSION_URL, headers: options.uploadHeaders ?? { "Content-Type": "image/png" }, expiresAt: "2026-11-13T17:00:00Z" } };
+  if (params.name === "completeMediaAsset") return { id: params.arguments?.mediaAssetId, status: options.completeStatus ?? "ready" };
+  return undefined;
+}
+
+async function mcpAnswer(req, res, body, tools, options = {}) {
   const server = new Server({ name: "mock-cloud-mcp", version: "1" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefs(tools) }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({ content: [{ type: "text", text: JSON.stringify(params) }] }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({ content: [{ type: "text", text: JSON.stringify(params.name.includes("MediaAsset") ? mediaResult(params, options) : params) }] }));
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     transport.close();
@@ -104,7 +135,8 @@ async function mockOrigin(t, options = {}) {
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
-    const text = Buffer.concat(chunks).toString();
+    const raw = Buffer.concat(chunks);
+    const text = raw.toString();
     const url = new URL(req.url, "http://mock");
     seen.push({ method: req.method, path: url.pathname, ua: req.headers["user-agent"], authorization: req.headers.authorization });
     const json = (status, doc, headers = {}) => {
@@ -192,7 +224,7 @@ async function mockOrigin(t, options = {}) {
         const resource = form.get("resource") ?? state.authorize.get("resource");
         const wrongMint = `${state.urls.origin}/mcp`;
         const access = resource === wrongMint || (options.mintForeign && resource === WRONG_AUDIENCE_RESOURCE) ? WRONG : USER;
-        return json(200, { access_token: access, token_type: "bearer", expires_in: 3600, scope: "openid offline_access", refresh_token: REFRESH });
+        return json(200, { access_token: access, token_type: "bearer", expires_in: 3600, scope: options.grantScope ?? "openid offline_access", refresh_token: REFRESH });
       }
       case `GET ${PRM_PATH}`:
       case "GET /.well-known/oauth-protected-resource":
@@ -236,12 +268,18 @@ async function mockOrigin(t, options = {}) {
         if (body?.method === "tools/call" && WRITE_TOOLS.includes(body.params?.name) && options.writeIsError) {
           return json(200, { jsonrpc: "2.0", id: body.id, result: { isError: true, content: [{ type: "text", text: "insufficient_scope: content:write is required" }] } });
         }
-        if (body?.method === "tools/call" && WRITE_TOOLS.includes(body.params?.name) && !options.writeSucceeds) {
+        if (body?.method === "tools/call" && body.params?.name === "createMediaAsset" && options.createNoDrive) {
+          return json(404, { code: "meshery_cloud-3880", severity: "ERROR", short_description: ["No live Google Drive connection"] });
+        }
+        if (body?.method === "tools/call" && WRITE_TOOLS.includes(body.params?.name) && !options.writeSucceeds && !(options.writeSucceedsFor ?? []).includes(body.params.name)) {
           return json(403, { error: "insufficient_scope" }, { "WWW-Authenticate": `Bearer error="insufficient_scope", scope="content:write", resource_metadata="${prm}"` });
         }
         if (req.method === "GET") return json(405, {});
-        return mcpAnswer(req, res, body, options.tools ?? EXPECTED_TOOLS);
+        return mcpAnswer(req, res, body, options.tools ?? EXPECTED_TOOLS, options);
       }
+      case "PUT /upload/drive/v3/files":
+        state.puts = [...(state.puts ?? []), { contentType: req.headers["content-type"], authorization: req.headers.authorization, query: url.search, bytes: raw.length, sha256: createHash("sha256").update(raw).digest("hex") }];
+        return json(options.putStatus ?? 200, {});
       default:
         return json(404, { error: "not found" });
     }
@@ -636,20 +674,61 @@ test("production Cloud does not use the staging password when the production pas
 
 const SIGNED_IN = { BLOWHORN_MCP_TOKEN: GOOD };
 
-test("the contract file: the nine served tools, getUser and getFeaturesByOrganization recorded as not yet served and never required", () => {
+test("the contract file: two floors above the pre-U6 set, getUser and getFeaturesByOrganization recorded as not yet served and never required", () => {
   const u6 = expectedToolsForCloudVersion("production", U6.production);
   assert.deepStrictEqual([...u6.required].sort(), [...U6_TOOLS].sort());
   assert.deepStrictEqual(u6.optional, []);
+  assert.strictEqual(u6.floor, "U6");
+  const media = expectedToolsForCloudVersion("production", MEDIA.production);
+  assert.deepStrictEqual([...media.required].sort(), [...MEDIA_TOOLS].sort());
+  assert.strictEqual(media.required.length, 14);
+  assert.deepStrictEqual(media.optional, []);
+  assert.strictEqual(media.floor, "media");
+  // 1.0.397 to 1.0.404 and staging 6560 to 6567 are the U6 nine: not the pre-U6 six, and not yet the media tools.
+  for (const v of ["1.0.397", "production-v1.0.400", PRE_MEDIA.production]) assert.deepStrictEqual(expectedToolsForCloudVersion("production", v).required, u6.required, v);
+  for (const v of ["6560", U6.staging, "staging-6564", PRE_MEDIA.staging]) assert.deepStrictEqual(expectedToolsForCloudVersion("staging", v).required, u6.required, v);
+  const below = expectedToolsForCloudVersion("production", PRE_U6.production);
+  assert.strictEqual(below.floor, null);
+  assert.deepStrictEqual([...below.required].sort(), [...EXPECTED_TOOLS].sort());
+  assert.deepStrictEqual([...below.optional], [...OPTIONAL_TOOLS]);
+  for (const v of ["1.0.405", "production-v1.0.406", "production-v1.1.0", "production-v2.0.0"]) assert.deepStrictEqual(expectedToolsForCloudVersion("production", v).required, media.required, v);
+  for (const v of ["6568", MEDIA.staging, "staging-6569", "staging-latest"]) assert.deepStrictEqual(expectedToolsForCloudVersion("staging", v).required, media.required, v);
+  assert.strictEqual(expectedToolsForCloudVersion("staging", "staging-6559").floor, null);
   for (const name of ["getUser", "getFeaturesByOrganization"]) {
-    for (const v of [PRE_U6.production, U6.production]) {
+    for (const v of [PRE_U6.production, U6.production, MEDIA.production]) {
       const e = expectedToolsForCloudVersion("production", v);
       assert.ok(![...e.required, ...e.optional].includes(name), `${name} is not required at ${v}`);
     }
+    assert.strictEqual(TOOLS_CONTRACT.operations.find((o) => o.name === name).served, false);
   }
-  assert.deepStrictEqual(expectedToolsForCloudVersion("staging", "6560").required, expectedToolsForCloudVersion("production", "1.0.397").required);
-  assert.strictEqual(expectedToolsForCloudVersion("staging", "staging-6559").atFloor, false);
-  assert.ok(expectedToolsForCloudVersion("production", "garbage").error);
-  assert.ok(expectedToolsForCloudVersion("staging", undefined).error);
+  // Every write tool the contract lists is a content:write tool, the media writes included, and the media reads are not.
+  assert.deepStrictEqual([...WRITE_TOOLS].sort(), ["completeMediaAsset", "createMediaAsset", "insertContentItem", "updateContentItem"]);
+  for (const name of MEDIA_READ_TOOLS) assert.ok(!WRITE_TOOLS.includes(name));
+  // Fail closed: no kind, no version and no unreadable version gets a list.
+  for (const [kind, version] of [["production", "garbage"], ["production", "staging-latest"], ["staging", undefined], ["staging", "latest"], ["staging", "staging-"], ["name", "6568"], ["other", "1.0.405"], [undefined, "1.0.405"]]) {
+    const e = expectedToolsForCloudVersion(kind, version);
+    assert.ok(e.error, `${kind} ${version}`);
+    assert.strictEqual(e.required, undefined);
+  }
+});
+
+test("the contract file rules: a served-false tool in a floor, floors out of order, a dropped tool and a write with no scope are all caught", () => {
+  assert.deepStrictEqual(toolsContractProblems(TOOLS_CONTRACT), []);
+  const copy = () => JSON.parse(JSON.stringify(TOOLS_CONTRACT));
+  const problems = (mutate) => {
+    const c = copy();
+    mutate(c);
+    return toolsContractProblems(c).join("\n");
+  };
+  assert.match(problems((c) => c.floors[1].required.push("getUser")), /floor media names getUser, which Cloud does not serve/);
+  assert.match(problems((c) => c.belowFloor.optional.push("getFeaturesByOrganization")), /belowFloor names getFeaturesByOrganization, which Cloud does not serve/);
+  assert.match(problems((c) => c.floors[1].required.push("deleteEverything")), /floor media names deleteEverything, which is not an operation/);
+  assert.match(problems((c) => (c.floors[1].production = "1.0.397")), /floor media production 1\.0\.397 is not above the floor before it/);
+  assert.match(problems((c) => (c.floors[1].staging = "staging-latest")), /floor media has no numeric staging version/);
+  assert.match(problems((c) => (c.floors[1].required = c.floors[1].required.filter((n) => n !== "insertContentItem"))), /floor media drops insertContentItem/);
+  assert.match(problems((c) => (c.floors[1].required = c.floors[1].required.filter((n) => n !== "getMediaAsset"))), /getMediaAsset is served but the highest floor \(media\) lists it/);
+  assert.match(problems((c) => delete c.operations.find((o) => o.name === "createMediaAsset").scope), /write operation createMediaAsset names no scope/);
+  assert.match(problems((c) => c.floors[0].required.push("listContentItems")), /floor U6 lists a tool twice/);
 });
 
 test("U6 production Cloud: exactly the nine tools pass, writes are refused without content:write, and a read still works", async (t) => {
@@ -702,7 +781,7 @@ test("the test-account token has no content:write: a write tool is refused with 
   const account = { ...ACCOUNT, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" };
   const refused = await smoke(await production(t, { version: U6.production, tools: U6_TOOLS }), account);
   assert.strictEqual(refused.status["user-token-write-scope"], "pass", refused.out);
-  assert.match(refused.out, /PASS user-token-write-scope: tools\/call insertContentItem without content:write refused with 403 insufficient_scope/);
+  assert.match(refused.out, /PASS user-token-write-scope: tools\/call insertContentItem, updateContentItem without content:write each refused with 403 insufficient_scope/);
   assert.strictEqual(refused.code, 0, refused.out);
 
   const mock = await production(t, { version: U6.production, tools: U6_TOOLS, writeSucceeds: true });
@@ -724,4 +803,176 @@ test("the test-account token has no content:write: a write tool is refused with 
   const token = await smoke(await production(t, { version: U6.production, tools: U6_TOOLS }), SIGNED_IN);
   assert.strictEqual(token.status["mcp-token-write-scope"], "skip", "a supplied token's scopes are unknown, so no write is attempted");
   assert.ok(!token.status["mcp-token-write-scope"] || token.code === 0);
+});
+
+const REFUSE_ACCOUNT = { ...ACCOUNT, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" };
+const callsTo = (mock, name) => mock.state.calls.filter((c) => c.name === name);
+
+test("media floor production Cloud: exactly the fourteen tools pass, and the nine U6 tools are not enough there", async (t) => {
+  const { code, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS }), SIGNED_IN);
+  assert.match(out, new RegExp(`PASS mcp-token-tools-list: tools/list 200 tools=${MEDIA_TOOLS.join(",")} \\(Cloud production production-v1\\.0\\.405\\)`));
+  assert.strictEqual(code, 0, out);
+  for (const gone of MEDIA_READ_TOOLS.concat(MEDIA_WRITE_TOOLS)) {
+    const missing = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS.filter((n) => n !== gone) }), SIGNED_IN);
+    assert.strictEqual(missing.code, 1, gone);
+    assert.match(missing.out, new RegExp(`FAIL mcp-token-tools-list: .*missing ${gone}[;)]`));
+  }
+  const u6 = await smoke(await production(t, { version: MEDIA.production, tools: U6_TOOLS }), SIGNED_IN);
+  assert.strictEqual(u6.code, 1);
+  assert.match(u6.out, /FAIL mcp-token-tools-list: .*missing getMediaAssetQuota,listMediaAssets,getMediaAsset,createMediaAsset,completeMediaAsset/);
+  const extra = await smoke(await production(t, { version: MEDIA.production, tools: [...MEDIA_TOOLS, "updateMediaAsset"] }), SIGNED_IN);
+  assert.match(extra.out, /FAIL mcp-token-tools-list: .*extra updateMediaAsset/);
+});
+
+test("1.0.397 to 1.0.404 and staging 6560 to 6567 still list exactly the nine: the media tools are extras there", async (t) => {
+  for (const version of [U6.production, PRE_MEDIA.production]) {
+    const ok = await smoke(await production(t, { version, tools: U6_TOOLS }), SIGNED_IN);
+    assert.strictEqual(ok.status["mcp-token-tools-list"], "pass", `${version}\n${ok.out}`);
+    assert.ok(!("mcp-token-media-quota" in ok.status), "no media checks below the media floor");
+    const withMedia = await smoke(await production(t, { version, tools: MEDIA_TOOLS }), SIGNED_IN);
+    assert.strictEqual(withMedia.code, 1);
+    assert.match(withMedia.out, /FAIL mcp-token-tools-list: .*extra getMediaAssetQuota,listMediaAssets,getMediaAsset,createMediaAsset,completeMediaAsset/);
+  }
+  const stg = await smoke(await stagingCloud(t, { version: PRE_MEDIA.staging, tools: MEDIA_TOOLS }), { ...STAGING_ACCOUNT, BLOWHORN_MCP_TOKEN: GOOD, SMOKE_HOSTED_BASE: STAGING_ORIGIN });
+  assert.strictEqual(stg.status["mcp-token-tools-list"], "fail");
+});
+
+test("staging-latest meets every numeric floor: the fourteen tools pass, and fewer fail", async (t) => {
+  const env = { ...STAGING_ACCOUNT, BLOWHORN_MCP_TOKEN: GOOD, SMOKE_HOSTED_BASE: STAGING_ORIGIN };
+  const ok = await smoke(await stagingCloud(t, { version: "staging-latest", tools: MEDIA_TOOLS }), env);
+  assert.strictEqual(ok.status["mcp-token-tools-list"], "pass", ok.out);
+  assert.match(ok.out, /Cloud staging staging-latest/);
+  const nine = await smoke(await stagingCloud(t, { version: "staging-latest", tools: U6_TOOLS }), env);
+  assert.strictEqual(nine.status["mcp-token-tools-list"], "fail");
+  assert.match(nine.out, /missing getMediaAssetQuota/);
+  const media = await smoke(await stagingCloud(t, { version: MEDIA.staging, tools: MEDIA_TOOLS }), env);
+  assert.strictEqual(media.status["mcp-token-tools-list"], "pass", media.out);
+  // staging-latest is a staging version only: production never reads it.
+  const prod = await smoke(await production(t, { version: "staging-latest", tools: MEDIA_TOOLS }), SIGNED_IN);
+  assert.strictEqual(prod.status["mcp-token-tools-list"], "fail");
+  assert.match(prod.out, /cannot tell which tools to expect/);
+});
+
+test("the test account at the media floor: every write tool is refused with 403, the quota shows no Drive, and the upload is a named skip", async (t) => {
+  const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS });
+  const { code, status, out } = await smoke(mock, REFUSE_ACCOUNT);
+  assert.strictEqual(code, 0, out);
+  assert.match(out, /PASS user-token-write-scope: tools\/call insertContentItem, updateContentItem, createMediaAsset, completeMediaAsset without content:write each refused with 403 insufficient_scope/);
+  for (const name of WRITE_TOOLS) assert.strictEqual(callsTo(mock, name).length, 1, `${name} was called once`);
+  assert.match(out, /PASS user-token-media-quota: tools\/call getMediaAssetQuota 200 backends=gdrive driveConnections=0 \(no Drive connection\)/);
+  assert.match(out, /SKIP user-token-media-upload: full upload skipped: no Drive-connected test account \(driveConnections is empty\); token has no content:write/);
+  assert.ok(!("user-token-media-create-no-drive" in status), "without content:write the create is the 403 write-scope check, not a 404");
+  assert.strictEqual(mock.state.puts, undefined, "no bytes are sent without a Drive connection and content:write");
+  assert.ok(!out.includes(SESSION_URL));
+});
+
+test("a media write that succeeds without content:write fails the write-scope check, naming the tool", async (t) => {
+  for (const name of MEDIA_WRITE_TOOLS) {
+    const { code, status, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, writeSucceedsFor: [name] }), REFUSE_ACCOUNT);
+    assert.strictEqual(code, 1, name);
+    assert.strictEqual(status["user-token-write-scope"], "fail");
+    assert.match(out, new RegExp(`FAIL user-token-write-scope: tools/call ${name} SUCCEEDED without content:write \\(expected 403 insufficient_scope\\)`));
+  }
+  const inBand = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, writeIsError: true }), REFUSE_ACCOUNT);
+  assert.strictEqual(inBand.status["user-token-write-scope"], "fail");
+  assert.match(inBand.out, /FAIL user-token-write-scope: .*createMediaAsset returned HTTP 200 with an isError result, not a 403/);
+});
+
+test("getMediaAssetQuota must answer driveConnections as an array: null or absent fails, a list is counted and never printed", async (t) => {
+  for (const driveConnections of [null, undefined, "none"]) {
+    const { code, out } = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, driveConnections }), REFUSE_ACCOUNT);
+    assert.strictEqual(code, 1, out);
+    assert.match(out, new RegExp(`FAIL user-token-media-quota: .*driveConnections is ${driveConnections === "none" ? '"none"' : "null"}, not an array`));
+    assert.match(out, /SKIP user-token-media-upload: full upload skipped: getMediaAssetQuota did not answer/);
+  }
+  const connected = await smoke(await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, driveConnections: [{ id: "conn-secret-1", name: "Person's Drive" }] }), REFUSE_ACCOUNT);
+  assert.match(connected.out, /PASS user-token-media-quota: tools\/call getMediaAssetQuota 200 backends=gdrive driveConnections=1\n/);
+  assert.ok(!connected.out.includes("conn-secret-1") && !connected.out.includes("Person's Drive"));
+  assert.match(connected.out, /SKIP user-token-media-upload: full upload skipped: token has no content:write/);
+  assert.ok(!/no Drive-connected/.test(connected.out.split("media-upload")[1]), "a Drive-connected account does not claim to have none");
+});
+
+test("a token with content:write and no Drive connection: createMediaAsset must answer 404 meshery_cloud-3880, and nothing else passes", async (t) => {
+  const options = { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT };
+  const ok = await smoke(await production(t, { ...options, createNoDrive: true }), REFUSE_ACCOUNT);
+  assert.strictEqual(ok.code, 0, ok.out);
+  assert.match(ok.out, /SKIP user-token-write-scope: this token holds content:write/);
+  assert.match(ok.out, /PASS user-token-media-create-no-drive: tools\/call createMediaAsset with no Drive connection refused with 404 meshery_cloud-3880/);
+  assert.match(ok.out, /SKIP user-token-media-upload: full upload skipped: no Drive-connected test account \(driveConnections is empty\)\n/);
+
+  const created = await smoke(await production(t, { ...options, writeSucceeds: true }), REFUSE_ACCOUNT);
+  assert.strictEqual(created.code, 1, created.out);
+  assert.match(created.out, /FAIL user-token-media-create-no-drive: tools\/call createMediaAsset SUCCEEDED with no Drive connection \(expected 404 meshery_cloud-3880\)/);
+
+  const refused = await smoke(await production(t, options), REFUSE_ACCOUNT);
+  assert.strictEqual(refused.code, 1, refused.out);
+  assert.match(refused.out, /FAIL user-token-media-create-no-drive: .*HTTP 403 .*\(expected 404 meshery_cloud-3880\)/);
+});
+
+test("with a Drive connection and content:write the full upload runs: create, PUT with no Authorization header, complete; the session URL is never printed", async (t) => {
+  const drive = [{ id: "conn-1", name: "Drive" }];
+  const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: drive });
+  const { code, status, out } = await smoke(mock, REFUSE_ACCOUNT);
+  assert.strictEqual(code, 0, out);
+  assert.strictEqual(status["user-token-media-upload"], "pass", out);
+  assert.match(out, /PASS user-token-media-upload: createMediaAsset, PUT to the Drive session \(no Authorization header\), completeMediaAsset: asset ready/);
+  assert.ok(!("user-token-media-create-no-drive" in status));
+  assert.strictEqual(mock.state.puts.length, 1);
+  assert.strictEqual(mock.state.puts[0].authorization, undefined, "Cloud's token never goes to the session URL");
+  assert.strictEqual(mock.state.puts[0].contentType, "image/png");
+  assert.strictEqual(mock.state.puts[0].bytes, callsTo(mock, "createMediaAsset")[0].arguments.bytes, "the PUT carries exactly the declared bytes");
+  assert.strictEqual(mock.state.puts[0].sha256, callsTo(mock, "createMediaAsset")[0].arguments.sha256, "and the declared checksum");
+  const create = callsTo(mock, "createMediaAsset")[0].arguments;
+  assert.strictEqual(create.backend, "gdrive");
+  assert.strictEqual(create.locationStripped, true);
+  assert.strictEqual(create.connectionId, undefined, "a single Drive connection is not named");
+  assert.strictEqual(callsTo(mock, "completeMediaAsset")[0].arguments.mediaAssetId, "asset-1");
+  assert.ok(!out.includes(SESSION_URL) && !out.includes("session-secret"), "the one-file session URL is not printed");
+  assert.ok(mock.seen.filter((s) => s.path === "/upload/drive/v3/files").every((s) => !s.authorization));
+
+  const several = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: [...drive, { id: "conn-2", name: "Other" }] });
+  await smoke(several, REFUSE_ACCOUNT);
+  assert.strictEqual(callsTo(several, "createMediaAsset")[0].arguments.connectionId, "conn-1", "with several connections the first of the caller's own is named");
+});
+
+test("the full upload fails closed: a session that refuses the PUT, a header that carries Authorization, an incomplete asset", async (t) => {
+  const base = { version: MEDIA.production, tools: MEDIA_TOOLS, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: [{ id: "conn-1", name: "Drive" }] };
+  const put = await smoke(await production(t, { ...base, putStatus: 403 }), REFUSE_ACCOUNT);
+  assert.strictEqual(put.code, 1);
+  assert.match(put.out, /FAIL user-token-media-upload: PUT of the bytes to the upload session answered HTTP 403/);
+  const header = await smoke(await production(t, { ...base, uploadHeaders: { "Content-Type": "image/png", Authorization: "Bearer leaked" } }), REFUSE_ACCOUNT);
+  assert.strictEqual(header.code, 1);
+  assert.match(header.out, /FAIL user-token-media-upload: the upload headers carry an Authorization header/);
+  const rejected = await smoke(await production(t, { ...base, completeStatus: "rejected" }), REFUSE_ACCOUNT);
+  assert.strictEqual(rejected.code, 1);
+  assert.match(rejected.out, /FAIL user-token-media-upload: tools\/call completeMediaAsset answered status "rejected", not ready/);
+  for (const o of [put, header, rejected]) assert.ok(!o.out.includes("session-secret") && !o.out.includes("leaked"));
+});
+
+test("a supplied token has unknown scopes: the quota is read, the write tools are not called, and the upload is a named skip", async (t) => {
+  const mock = await production(t, { version: MEDIA.production, tools: MEDIA_TOOLS });
+  const { code, status, out } = await smoke(mock, { ...SIGNED_IN, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
+  assert.strictEqual(code, 0, out);
+  assert.strictEqual(status["mcp-token-media-quota"], "pass");
+  assert.strictEqual(status["mcp-token-write-scope"], "skip");
+  assert.match(out, /SKIP mcp-token-media-upload: full upload skipped: no Drive-connected test account \(driveConnections is empty\); token has no content:write/);
+  assert.strictEqual(mock.state.calls.filter((c) => WRITE_TOOLS.includes(c.name)).length, 0);
+  assert.strictEqual(callsTo(mock, "getMediaAssetQuota")[0].arguments.organizationId, "org-1");
+});
+
+test("the create call follows the tool's own input shape: fields nested under one object property, or a named skip when it has no backend input", async (t) => {
+  const base = { version: MEDIA.production, grantScope: WRITE_GRANT, writeSucceeds: true, driveConnections: [{ id: "conn-1", name: "Drive" }] };
+  const withCreate = (create) => MEDIA_TOOLS.map((n) => (n === "createMediaAsset" ? create : n));
+  const nested = { name: "createMediaAsset", inputSchema: { type: "object", properties: { organizationId: { type: "string" }, body: { type: "object", properties: MEDIA_INPUTS.createMediaAsset.properties } }, required: ["organizationId", "body"] } };
+  const mock = await production(t, { ...base, tools: withCreate(nested) });
+  const ok = await smoke(mock, REFUSE_ACCOUNT);
+  assert.strictEqual(ok.status["user-token-media-upload"], "pass", ok.out);
+  assert.strictEqual(callsTo(mock, "createMediaAsset")[0].arguments.body.backend, "gdrive");
+  assert.strictEqual(callsTo(mock, "createMediaAsset")[0].arguments.organizationId, "org-1");
+
+  const opaque = { name: "createMediaAsset", inputSchema: { type: "object", properties: { organizationId: { type: "string" } }, required: ["organizationId"] } };
+  const skipped = await smoke(await production(t, { ...base, tools: withCreate(opaque) }), REFUSE_ACCOUNT);
+  assert.strictEqual(skipped.status["user-token-media-upload"], "skip", skipped.out);
+  assert.match(skipped.out, /SKIP user-token-media-upload: createMediaAsset has no backend input to build the call from/);
+  assert.strictEqual(skipped.code, 0, skipped.out);
 });
