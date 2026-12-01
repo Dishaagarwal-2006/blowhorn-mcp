@@ -1,6 +1,7 @@
 name: Hosted smoke
 
-# Manually triggered live smoke of the hosted gateway. Runs initialize and
+# Live smoke of the hosted gateway, run daily on a schedule and on manual
+# dispatch (blowhorn-ai/blowhorn#1510, U4). Runs initialize and
 # tools/list through production and staging with the test account's headless
 # sign-in. The password and email come from repo secrets
 # BLOWHORN_MCP_TEST_PASSWORD and BLOWHORN_MCP_TEST_EMAIL (sourced from the
@@ -13,7 +14,11 @@ name: Hosted smoke
 # check the Cloud version floor. For a release, publish.yml runs the same
 # gate after deploy.
 
+# A scheduled run has no inputs, so inputs.target is empty and the case below
+# takes the both path (production and staging). The empty case is deliberate.
 on:
+  schedule:
+    - cron: "23 11 * * *"
   workflow_dispatch:
     inputs:
       target:
@@ -25,6 +30,11 @@ on:
           - both
           - production
           - staging
+
+# A scheduled run and a dispatched run queue rather than overlap.
+concurrency:
+  group: hosted-smoke
+  cancel-in-progress: false
 
 permissions:
   contents: read

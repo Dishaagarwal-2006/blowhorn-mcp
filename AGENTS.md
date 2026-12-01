@@ -69,7 +69,8 @@ Notes for coding agents working in this repo.
   printed). Production signed-in is a hard gate. Staging signed-in is a
   named skip (`staging test account not provisioned`) while
   `BLOWHORN_MCP_TEST_PASSWORD_STAGING` is unset, and a hard gate once
-  that secret is set. Local `make hosted-smoke-login`
+  that secret is set. `hosted-smoke.yml` also runs the same smoke on both
+  origins daily (schedule) or on dispatch. Local `make hosted-smoke-login`
   is optional. Never cut a desktop
   DMG from this repository, and never trigger a Cloud or schemas release
   from here.
