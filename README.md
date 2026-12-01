@@ -3,7 +3,7 @@
 [![M8ven Score](https://m8ven.ai/badge/mcp/blowhorn-ai-blowhorn-mcp-yv9x23)](https://m8ven.ai/mcp/blowhorn-ai-blowhorn-mcp-yv9x23?s=readme)
 
 [Blowhorn](https://blowhorn.ai/) is an AI-native social media manager. Connect
-your MCP client to the hosted server at <https://mcp.blowhorn.ai/mcp>. It is
+your MCP client to the hosted server at <https://mcp.blowhorn.ai>. `https://mcp.blowhorn.ai/mcp` still works for setups saved before December 2026. It is
 streamable HTTP. You sign in with your Blowhorn account through OAuth, and
 the client registers itself, so there is no key to copy and nothing to run
 on your own computer.
@@ -28,7 +28,7 @@ Setup notes: <https://blowhorn.ai/docs/how-to/set-up/connect-mcp-client/>.
 ### Claude Code
 
 ```bash
-claude mcp add --transport http blowhorn https://mcp.blowhorn.ai/mcp
+claude mcp add --transport http blowhorn https://mcp.blowhorn.ai
 ```
 
 Or install it as a Claude Code plugin from this repo, which also adds the
@@ -49,7 +49,7 @@ In `~/Library/Application Support/Claude/claude_desktop_config.json`:
   "mcpServers": {
     "blowhorn": {
       "type": "http",
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     }
   }
 }
@@ -63,7 +63,7 @@ Without the plugin, add the server to `~/.cursor/mcp.json`:
 {
   "mcpServers": {
     "blowhorn": {
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     }
   }
 }
@@ -144,7 +144,7 @@ In your workspace's `.vscode/mcp.json`:
   "servers": {
     "blowhorn": {
       "type": "http",
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     }
   }
 }
@@ -168,7 +168,7 @@ when Cline asks.
 Register the hosted server as a [Remote MCP](https://docs.arcade.dev/en/operate/governance/remote-mcp-servers) server. Arcade cannot proxy the stdio npm launcher, so use the hosted URL only.
 
 1. Open [Arcade servers](https://app.arcade.dev/servers), choose Add Server, then Remote MCP.
-2. Set the ID to `blowhorn` and the URI to `https://mcp.blowhorn.ai/mcp` (Streamable HTTP).
+2. Set the ID to `blowhorn` and the URI to `https://mcp.blowhorn.ai` (Streamable HTTP).
 3. Under Advanced settings, choose OAuth2 authorization. Leave Client ID, Client Secret, Authorization URL and Token URL empty so Arcade uses dynamic client registration with PKCE, the same pattern as [Arcade's Atlassian remote MCP guide](https://docs.arcade.dev/en/operate/governance/remote-mcp-servers/atlassian).
 4. Save, complete the Blowhorn OAuth sign-in, then pick the tools in an MCP Gateway.
 
@@ -272,7 +272,7 @@ These only read:
 ## If the client does not connect
 
 Sign in when the client opens the Blowhorn login. The URL has to be
-`https://mcp.blowhorn.ai/mcp`. Then restart the client and look at its MCP
+`https://mcp.blowhorn.ai`. Then restart the client and look at its MCP
 log.
 
 More help: <https://blowhorn.ai/docs/reference/support/>

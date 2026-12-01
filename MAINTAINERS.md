@@ -207,5 +207,5 @@ hand.
 
 This repo's root is the Claude Code plugin root, so Claude Code opened in
 this repo offers a project `blowhorn` MCP server from `.mcp.json`. That
-server is the hosted one at `https://mcp.blowhorn.ai/mcp`. Sign in with
+server is the hosted one at `https://mcp.blowhorn.ai`. Sign in with
 OAuth when the client asks.

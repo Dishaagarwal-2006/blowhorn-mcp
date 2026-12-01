@@ -1,12 +1,12 @@
 ---
 name: blowhorn
-description: Use when the user wants to see Blowhorn connections, events, content or schedules through the hosted MCP server at https://mcp.blowhorn.ai/mcp. Covers signing in with OAuth, reading, and queueing content for human approval.
+description: Use when the user wants to see Blowhorn connections, events, content or schedules through the hosted MCP server at https://mcp.blowhorn.ai. Covers signing in with OAuth, reading, and queueing content for human approval.
 ---
 
 # Blowhorn
 
 Blowhorn is an AI-native social media manager. Its MCP server for clients is
-the hosted server at <https://mcp.blowhorn.ai/mcp>. The user signs in with a
+the hosted server at <https://mcp.blowhorn.ai>. The user signs in with a
 Blowhorn account through OAuth. The client registers itself, so there is no
 key to copy and no server to start.
 
@@ -49,7 +49,7 @@ The hosted server exposes ten read tools, two approval-gated content write tools
 ## If the Blowhorn tools are missing
 
 The client is not connected to the hosted server. Ask the user to add
-`https://mcp.blowhorn.ai/mcp` and sign in when the client asks, then restart
+`https://mcp.blowhorn.ai` and sign in when the client asks, then restart
 the client.
 
 Per-client steps: <https://blowhorn.ai/docs/how-to/set-up/connect-mcp-client/>.

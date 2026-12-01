@@ -15,7 +15,7 @@ description: >-
 # Cut a blowhorn-mcp release
 
 The hosted MCP server clients use is Cloud's `/mcp`. This repository's Worker
-is the public transport at `https://mcp.blowhorn.ai/mcp`: it proxies MCP to
+is the public transport at `https://mcp.blowhorn.ai`: it proxies MCP to
 Cloud, and answers RFC 9728 metadata, `/healthz` and the unauthenticated 401
 challenge locally. Cloud's MCP surface ships with Cloud releases, which Cloud
 cuts on every green merge. This repository never triggers a Cloud or

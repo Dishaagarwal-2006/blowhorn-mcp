@@ -5,6 +5,10 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Listings, the README, plugins, the skill and server.json use the public
+  URL https://mcp.blowhorn.ai. https://mcp.blowhorn.ai/mcp still works
+  as an alias.
+
 - The hosted gateway (`hosted/`, blowhorn-mcp-hosted) is permanent, the
   public MCP edge for `https://mcp.blowhorn.ai/mcp`, not an interim proxy to
   retire. Its `/healthz` no longer reports `interim: true`; it answers
