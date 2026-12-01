@@ -17,7 +17,7 @@ const freeze = (list) => Object.freeze([...list]);
 /** The pre-U6 sets: the six reads, with getPlatformSessions optional. */
 export const BELOW_FLOOR_REQUIRED = freeze(TOOLS_CONTRACT.belowFloor.required);
 export const BELOW_FLOOR_OPTIONAL = freeze(TOOLS_CONTRACT.belowFloor.optional);
-/** Tools that write: they need content:write (queued content for approval, or a file upload). */
+/** Tools that write: they need content:write (a content item saved for the person's schedule, or a file upload). */
 export const WRITE_TOOLS = freeze(TOOLS_CONTRACT.operations.filter((o) => o.access === "write").map((o) => o.name));
 /** The scope a write tool needs. */
 export const WRITE_SCOPE = TOOLS_CONTRACT.operations.find((o) => o.access === "write")?.scope;

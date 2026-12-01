@@ -5,6 +5,20 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Docs, listings and skill: content items written through the hosted server
+  (`insertContentItem`, `updateContentItem`) no longer wait for a person's
+  approval. Approval before publishing becomes a plan entitlement; until an
+  organization's plan includes it, a written item lands approved and goes out
+  on the person's own schedule from the Blowhorn desktop app. The README,
+  `llms-install.md`, `hosted/README.md` and the listing drop the "queue for
+  human approval" (`approved=false`, pending request) promise, and the
+  listing's `approval` keyword goes from every generated manifest. The skill
+  now tells the agent to confirm content with the user before writing, and
+  that it still cannot publish immediately, approve or run a schedule. The
+  other safeguards stay: `content:write`, the daily cap per organization on
+  items created by AI apps (`429`), idempotency keys and
+  `expectedFingerprint`. The gateway does not change.
+
 - Listings, the README, plugins, the skill and server.json use the public
   URL https://mcp.blowhorn.ai. https://mcp.blowhorn.ai/mcp still works
   as an alias.

@@ -32,8 +32,7 @@
     "hosted-mcp",
     "oauth",
     "ai-agent",
-    "dry-run",
-    "approval"
+    "dry-run"
   ],
   "logo": "assets/blowhorn-logo-512.png",
   "mcpServers": "./.cursor-plugin/mcp.json"

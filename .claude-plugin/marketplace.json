@@ -45,8 +45,7 @@
         "hosted-mcp",
         "oauth",
         "ai-agent",
-        "dry-run",
-        "approval"
+        "dry-run"
       ]
     }
   ]
