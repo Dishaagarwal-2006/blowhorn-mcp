@@ -723,7 +723,9 @@ hosted-smoke-login` keeps production signed-in initialize and tools/list as
 a hard gate. On staging, when `BLOWHORN_MCP_TEST_PASSWORD_STAGING` is unset,
 that step is reported as `staging test account not provisioned` and does
 not fail the release; when the secret is set, staging signed-in is a hard
-gate. Every other staging check stays a hard gate.
+gate. Every other staging check stays a hard gate. The `hosted-smoke.yml`
+workflow runs this daily at 11:23 UTC against both origins, and on manual
+dispatch.
 
 Steps that need a person are skipped, never passed, and the run still exits
 0 if everything else passed:

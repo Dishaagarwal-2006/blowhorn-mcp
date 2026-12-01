@@ -53,7 +53,8 @@ starts `.github/workflows/publish.yml`, and waits for it. The workflow:
    is failed and must be fixed; do not recut the published version.
    Audience and token validation are unchanged.
 
-The same smoke can be run anytime with the `hosted-smoke.yml`
+The same smoke runs daily at 11:23 UTC on both origins from the
+`hosted-smoke.yml` schedule, and can be run anytime with its
 workflow_dispatch (default: both origins). Local `make hosted-smoke-login`
 is optional; if the password is not already in the environment, it is read
 from the Secrets spreadsheet into the environment only.
