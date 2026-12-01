@@ -1,24 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * blowhorn-mcp-hosted: the public MCP edge for the resource
- * https://mcp.blowhorn.ai/mcp, a transport proxy to Blowhorn Cloud's /mcp.
+ * blowhorn-mcp-hosted: the public MCP edge at https://mcp.blowhorn.ai (the
+ * origin root, the public MCP URL) and https://mcp.blowhorn.ai/mcp (its
+ * alias), a transport proxy to Blowhorn Cloud's /mcp.
  *
  * This Worker is not an MCP server, not an OAuth authorization server, and
- * not a token gateway: it carries each MCP request to
+ * not a token gateway: it carries each MCP request on "/" or "/mcp" to
  * https://cloud.blowhorn.ai/mcp and the answer back, byte for byte
- * (src/proxy.js), except a GET /mcp with no usable Bearer token, which it
- * answers with the 401 challenge and does not forward. Cloud owns the
- * canonical resource and audience
- * (https://cloud.blowhorn.ai/mcp), token validation and the tools. The Worker
- * serves RFC 9728 metadata locally (src/metadata.js) pointing at Cloud's
- * Blowhorn issuer, and rewrites Cloud's 401 WWW-Authenticate so
- * resource_metadata names this origin. Nothing here knows what a valid token
- * is.
+ * (src/proxy.js), except a GET with no usable Bearer token, which it answers
+ * with the 401 challenge and does not forward. The two paths behave the same;
+ * each is its own protected resource. Cloud owns token validation (it accepts
+ * both resources as audiences) and the tools. The Worker serves one RFC 9728
+ * document per path locally (src/metadata.js) pointing at Cloud's Blowhorn
+ * issuer, and rewrites Cloud's 401 WWW-Authenticate so resource_metadata
+ * names this origin's document for the path the client used. Nothing here
+ * knows what a valid token is.
  *
  * What the Worker itself keeps, because it is the only browser-facing edge
  * and the only flood control in front of Cloud:
- *  - the Origin allowlist on /mcp (public metadata and the OpenAI apps
- *    challenge are the exceptions),
+ *  - the Origin allowlist on "/" and "/mcp" (public metadata and the OpenAI
+ *    apps challenge are the exceptions),
  *  - the per-address rate limit on every request it would carry, and the
  *    per-caller limit on a tools/call (src/ratelimit.js, one Durable Object,
  *    exported below; a missing binding fails closed),
@@ -26,7 +27,7 @@
  */
 import { bearerToken } from "./auth.js";
 import { protectedResourceMetadata, publicChallenge } from "./metadata.js";
-import { BodyTimeoutError, MAX_REQUEST_BYTES, REQUEST_HEADERS, ROUTES, VERSION, cloudBase, failureResponse, forward, forwardHeaders, readBounded, returnHeaders } from "./proxy.js";
+import { BodyTimeoutError, MAX_REQUEST_BYTES, REQUEST_HEADERS, ROUTES, UPSTREAM_MCP_PATH, VERSION, cloudBase, failureResponse, forward, forwardHeaders, readBounded, returnHeaders } from "./proxy.js";
 import { MAX_CLASSIFY_BYTES, messageId, orgRequiredBody, orgRequiredResult, parseJson, peek, worthReading } from "./orgrequired.js";
 import { RateLimiter, addressKey, callerKey, refusal, refuses, unavailable } from "./ratelimit.js";
 
@@ -92,9 +93,13 @@ function toolsCallOf(request, body) {
   }
 }
 
-/** Carries the request to Cloud and returns its answer, or the failure's response. */
-async function carry({ env, base, path, request, headers, body, cors, route }) {
-  const result = await forward({ base, path, method: request.method, headers, body });
+/**
+ * Carries the request to Cloud's /mcp and returns its answer, or the
+ * failure's response. `route` is the MCP route the client used; its
+ * `resource` picks the metadata a rewritten 401 challenge names.
+ */
+async function carry({ env, base, request, headers, body, cors, route }) {
+  const result = await forward({ base, path: UPSTREAM_MCP_PATH, method: request.method, headers, body });
   if (result.failure) {
     log({ event: "upstream_failed", outcome: result.failure, route: route.kind, error: result.error });
     return failureResponse(result.failure, cors);
@@ -116,7 +121,7 @@ async function carry({ env, base, path, request, headers, body, cors, route }) {
       log({ event: "upstream_failed", outcome, route: route.kind, error: err?.name ?? "Error", upstreamStatus: upstream.status });
       // A real token 401 must keep its challenge even if the body could not be classified.
       if (upstream.status === 401) {
-        out.set("WWW-Authenticate", publicChallenge(upstream.headers.get("WWW-Authenticate"), env));
+        out.set("WWW-Authenticate", publicChallenge(upstream.headers.get("WWW-Authenticate"), route.resource, env));
         for (const [k, v] of Object.entries(cors)) out.set(k, v);
         return new Response(null, { status: 401, headers: out });
       }
@@ -133,15 +138,16 @@ async function carry({ env, base, path, request, headers, body, cors, route }) {
       return new Response(orgRequiredResult(messageId(call), doc), { status: 200, headers: out });
     }
   }
-  // Point clients at this origin's RFC 9728 document, not Cloud's tenant host string.
+  // Point clients at this origin's RFC 9728 document for the path they used, not Cloud's tenant host string.
   if (route.kind === "mcp" && upstream.status === 401) {
-    out.set("WWW-Authenticate", publicChallenge(upstream.headers.get("WWW-Authenticate"), env));
+    out.set("WWW-Authenticate", publicChallenge(upstream.headers.get("WWW-Authenticate"), route.resource, env));
   }
   for (const [k, v] of Object.entries(cors)) out.set(k, v);
   return new Response(request.method === "HEAD" ? null : answer, { status: upstream.status, headers: out });
 }
 
-async function mcp(request, env, origin) {
+/** One MCP route ("/" or "/mcp"): both are answered here identically, and both carry to Cloud's /mcp. */
+async function mcp(request, env, origin, route) {
   const cors = corsHeaders(origin);
   if (request.method === "OPTIONS") {
     if (!origin) return rpcError(403, -32000, "Forbidden: preflight needs an allowed Origin.");
@@ -163,7 +169,7 @@ async function mcp(request, env, origin) {
     log({ outcome: "rate_limited", limit: "address" });
     return refusal("address", cors, null, addressLimit.retryAfter);
   }
-  if (!ROUTES["/mcp"].methods.includes(request.method)) {
+  if (!route.methods.includes(request.method)) {
     return rpcError(405, -32000, "Method not allowed.", { Allow: MCP_METHODS, ...cors });
   }
   const base = cloudBase(env);
@@ -218,30 +224,30 @@ async function mcp(request, env, origin) {
       {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "no-store",
-        "WWW-Authenticate": publicChallenge("", env),
+        "WWW-Authenticate": publicChallenge("", route.resource, env),
         ...cors,
       },
     );
   }
-  return carry({ env, base, path: "/mcp", request, headers: forwardHeaders(request.headers, REQUEST_HEADERS, env), body, cors, route: ROUTES["/mcp"] });
+  return carry({ env, base, request, headers: forwardHeaders(request.headers, REQUEST_HEADERS, env, route.resource), body, cors, route });
 }
 
-/** A public RFC 9728 document answered here (not forwarded to Cloud), readable by any origin. */
-async function metadata(request, env, path) {
+/** A public RFC 9728 document answered here (not forwarded to Cloud), readable by any origin. `route` names the MCP path the document is for. */
+async function metadata(request, env, route) {
   if (request.method === "OPTIONS") {
     return new Response(null, {
       status: 204,
       headers: { ...METADATA_CORS, "Access-Control-Allow-Methods": "GET, HEAD", "Access-Control-Allow-Headers": "Accept", "Access-Control-Max-Age": "600" },
     });
   }
-  // Same flood control as /mcp: an unauthenticated read still spends the address limit.
+  // Same flood control as the MCP routes: an unauthenticated read still spends the address limit.
   const addressLimit = await refuses(env, "address", addressKey(request.headers.get("CF-Connecting-IP")));
   if (addressLimit.unavailable) return unavailable(METADATA_CORS);
   if (addressLimit.refused) {
     log({ outcome: "rate_limited", limit: "address" });
     return refusal("address", METADATA_CORS, null, addressLimit.retryAfter);
   }
-  if (!ROUTES[path].methods.includes(request.method)) {
+  if (!route.methods.includes(request.method)) {
     return rpcError(405, -32000, "Method not allowed.", { Allow: METADATA_METHODS, ...METADATA_CORS });
   }
   if (!cloudBase(env)) return rpcError(500, -32603, "Gateway misconfigured: CLOUD_API_BASE and PUBLIC_ORIGIN are not a known pair.", METADATA_CORS);
@@ -251,7 +257,7 @@ async function metadata(request, env, path) {
     ...METADATA_CORS,
   };
   if (request.method === "HEAD") return new Response(null, { status: 200, headers });
-  return new Response(JSON.stringify(protectedResourceMetadata(env)), { status: 200, headers });
+  return new Response(JSON.stringify(protectedResourceMetadata(route.resource, env)), { status: 200, headers });
 }
 
 /**
@@ -260,14 +266,13 @@ async function metadata(request, env, path) {
  * path. Public, like metadata: no Origin check, no Cloud call, and no
  * dependence on CLOUD_API_BASE. It spends the address limit the same way.
  */
-async function openaiChallenge(request, env, path) {
+async function openaiChallenge(request, env, route) {
   const addressLimit = await refuses(env, "address", addressKey(request.headers.get("CF-Connecting-IP")));
   if (addressLimit.unavailable) return unavailable();
   if (addressLimit.refused) {
     log({ outcome: "rate_limited", limit: "address" });
     return refusal("address", {}, null, addressLimit.retryAfter);
   }
-  const route = ROUTES[path];
   if (!route.methods.includes(request.method)) {
     return json(405, { error: "method not allowed" }, { Allow: route.methods.join(", ") });
   }
@@ -288,11 +293,11 @@ export default {
     }
     const route = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : null;
     if (!route) return json(404, { error: "not found" });
-    if (route.kind === "metadata") return metadata(request, env, url.pathname);
-    if (route.kind === "openai-challenge") return openaiChallenge(request, env, url.pathname);
+    if (route.kind === "metadata") return metadata(request, env, route);
+    if (route.kind === "openai-challenge") return openaiChallenge(request, env, route);
 
     const origin = request.headers.get("Origin");
     if (origin !== null && !allowedOrigins(env).includes(origin)) return rpcError(403, -32000, "Forbidden: this Origin is not allowed.");
-    return mcp(request, env, origin);
+    return mcp(request, env, origin, route);
   },
 };

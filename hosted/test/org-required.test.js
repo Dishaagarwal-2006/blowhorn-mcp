@@ -20,14 +20,14 @@ import { TIMEOUT_MS } from "../src/proxy.js";
 import { API_FILE, expected, generate } from "../scripts/org-required-schema.js";
 import { VENDOR, vendored } from "../scripts/vendor.js";
 import schema from "../schemas/generated/org-required.schema.json" with { type: "json" };
-import { ACCEPT, ENV, MCP, PRM, deferred, mockFetch } from "./support/harness.js";
+import { ACCEPT, ENV, MCP, PRM, ROOT, ROOT_PRM, deferred, mockFetch } from "./support/harness.js";
 
 const TOKEN = "org-required-test-token-0123456789";
 const JSON_TYPE = { "Content-Type": "application/json" };
 const CODE = ORG_REQUIRED_CODE;
 
-function post(message, headers = {}) {
-  return new Request(MCP, {
+function post(message, headers = {}, url = MCP) {
+  return new Request(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: ACCEPT, Authorization: `Bearer ${TOKEN}`, ...headers },
     body: JSON.stringify(message),
@@ -119,6 +119,15 @@ test("a Cloud 409 with the body becomes a 200 tool error carrying the body as st
   const res = await worker.fetch(post(toolsCall(42)), ENV, {});
   await assertToolError(res, 42);
   assert.strictEqual(res.headers.get("Retry-After"), null);
+});
+
+test("the root URL maps the organization-required answer the same way, and a token 401 there names the root metadata", async (t) => {
+  mockFetch(t, cloud(409, BODY));
+  await assertToolError(await worker.fetch(post(toolsCall(7), {}, ROOT), ENV, {}), 7);
+  mockFetch(t, cloud(401, { error: "invalid_token" }, { ...JSON_TYPE, "WWW-Authenticate": 'Bearer error="invalid_token"' }));
+  const denied = await worker.fetch(post(toolsCall(8), {}, ROOT), ENV, {});
+  assert.strictEqual(denied.status, 401);
+  assert.strictEqual(denied.headers.get("WWW-Authenticate"), `Bearer error="invalid_token", resource_metadata="${ROOT_PRM}"`);
 });
 
 test("the runtime shape check agrees with the generated schema on what is legal and what is not", () => {

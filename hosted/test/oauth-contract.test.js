@@ -4,9 +4,10 @@
  * the real identity service, NOT Blowhorn Cloud, NOT Gemini CLI, and NOT an
  * end-to-end test of anything deployed.
  *
- * What it proves: the Worker, as the public edge at https://mcp.blowhorn.ai/mcp,
- * rewrites Cloud's 401 challenge and serves RFC 9728 metadata naming Cloud's
- * Blowhorn issuer and canonical audience, so that the official MCP SDK client
+ * What it proves: the Worker, as the public edge at https://mcp.blowhorn.ai
+ * (the root) and https://mcp.blowhorn.ai/mcp (the alias), rewrites Cloud's
+ * 401 challenge and serves RFC 9728 metadata naming Cloud's Blowhorn issuer
+ * and the resource of the URL the client opened, so that the official MCP SDK client
  * (the OAuth client in @modelcontextprotocol/sdk) can discover Cloud's
  * authorization server, register, run the authorization code flow with S256
  * and the canonical `resource`, and then initialize, list
@@ -27,7 +28,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import worker from "../src/index.js";
-import { ACCEPT, CANONICAL_RESOURCE, CLOUD, ENV, INIT, ISSUER, MCP, MCP_ORIGIN, PRM, PRM_PATH, fakeCloud, mockFetch } from "./support/harness.js";
+import { ACCEPT, CANONICAL_RESOURCE, CLOUD, ENV, INIT, ISSUER, MCP, MCP_ORIGIN, PRM, PRM_PATH, ROOT, ROOT_PRM, ROOT_PRM_PATH, ROOT_RESOURCE, fakeCloud, mockFetch } from "./support/harness.js";
 
 const REDIRECT = "http://127.0.0.1:8976/oauth/callback";
 
@@ -187,10 +188,55 @@ test("the fake authorization server is strict, so a Worker that dropped the reso
   const { client_id } = await registered.json();
   const ask = (params) => cloud.handle(new Request(`${ISSUER}/oauth2/auth?${new URLSearchParams({ client_id, redirect_uri: REDIRECT, response_type: "code", code_challenge_method: "S256", code_challenge: "abc", ...params })}`, { redirect: "manual" }));
   assert.strictEqual((await ask({ resource: CANONICAL_RESOURCE })).status, 302);
+  assert.strictEqual((await ask({ resource: ROOT_RESOURCE })).status, 302, "the root resource is trusted too");
   assert.strictEqual((await ask({})).status, 400, "no resource");
   assert.strictEqual((await ask({ resource: `${CANONICAL_RESOURCE}/` })).status, 400, "trailing slash is not the same resource");
+  assert.strictEqual((await ask({ resource: `${ROOT_RESOURCE}/` })).status, 400, "the canonical root has no trailing slash");
   assert.strictEqual((await ask({ resource: `${CLOUD}/mcp` })).status, 400, "Cloud's deployment URL is not this Worker's public resource");
   assert.strictEqual((await ask({ resource: CLOUD })).status, 400, "the Cloud origin is not the resource");
-  assert.strictEqual((await ask({ resource: MCP_ORIGIN })).status, 400, "the origin alone is not the resource");
+  assert.strictEqual((await ask({ resource: `${MCP_ORIGIN}/other` })).status, 400, "another path on the origin is not a resource");
   assert.strictEqual((await ask({ resource: CANONICAL_RESOURCE, code_challenge_method: "plain" })).status, 400, "plain PKCE");
+});
+
+test("official SDK at the root URL: the root challenge, the root metadata, a token bound to the root resource, then tools/list and tools/call on /", async (t) => {
+  const { cloud, viaWorker, fetchFn } = setup(t);
+  const p = provider();
+
+  const first = new Client({ name: "sdk-contract-test", version: "1" });
+  const transport = new StreamableHTTPClientTransport(new URL(ROOT), { authProvider: p, fetch: fetchFn });
+  await assert.rejects(first.connect(transport), UnauthorizedError);
+  assert.deepStrictEqual(viaWorker, ["POST /", `GET ${ROOT_PRM_PATH}`], "the root's challenge sent the SDK to the root document");
+
+  const authUrl = p.mem.authorizationUrl;
+  assert.deepStrictEqual(authUrl.searchParams.getAll("resource"), [ROOT_RESOURCE], "the SDK asks for the root resource, no trailing slash");
+  const approved = await cloud.handle(new Request(authUrl, { redirect: "manual" }));
+  await transport.finishAuth(new URL(approved.headers.get("Location")).searchParams.get("code"));
+  const token = p.mem.tokens?.access_token;
+  assert.deepStrictEqual(cloud.tokens.get(token), { resource: ROOT_RESOURCE, client_id: "client-1" }, "the token is bound to the root resource");
+
+  const client = new Client({ name: "sdk-contract-test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(ROOT), { authProvider: p, fetch: fetchFn }));
+  t.after(() => client.close());
+  assert.deepStrictEqual((await client.listTools()).tools.map((x) => x.name), ["getEvents"]);
+  assert.ok(!(await client.callTool({ name: "getEvents", arguments: {} })).isError);
+  const withToken = cloud.seen.filter((s) => s.headers.authorization === `Bearer ${token}`);
+  assert.ok(withToken.length >= 3);
+  assert.ok(withToken.every((s) => s.url === `${CLOUD}/mcp` && s.headers["x-forwarded-mcp-resource"] === ROOT_RESOURCE), "carried to Cloud's /mcp naming the root resource");
+
+  // The audience binding holds both ways: a root token on /mcp, and a /mcp token on the root, are refused.
+  const crossed = await worker.fetch(
+    new Request(MCP, { method: "POST", headers: { "Content-Type": "application/json", Accept: ACCEPT, Authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INIT }) }),
+    ENV,
+    {},
+  );
+  assert.strictEqual(crossed.status, 401);
+  assert.strictEqual(crossed.headers.get("WWW-Authenticate"), `Bearer error="invalid_token", resource_metadata="${PRM}"`);
+  cloud.tokens.set("mcp-only-token", { resource: CANONICAL_RESOURCE, client_id: "client-1" });
+  const reverse = await worker.fetch(
+    new Request(ROOT, { method: "POST", headers: { "Content-Type": "application/json", Accept: ACCEPT, Authorization: "Bearer mcp-only-token" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INIT }) }),
+    ENV,
+    {},
+  );
+  assert.strictEqual(reverse.status, 401);
+  assert.strictEqual(reverse.headers.get("WWW-Authenticate"), `Bearer error="invalid_token", resource_metadata="${ROOT_PRM}"`);
 });

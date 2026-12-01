@@ -6,22 +6,21 @@
  *   node scripts/check-deployment.js <production|staging> [--fetch-base URL]
  *
  * Fetches the deployment's public origin (or --fetch-base, for tests) and
- * requires: /healthz 200; the protected resource metadata 200 with `resource`
- * `<publicOrigin>/mcp` and `authorization_servers` exactly [cloudBase]; an
- * unauthenticated POST /mcp 401 whose WWW-Authenticate resource_metadata
- * names this deployment's own metadata URL. Exits 1 and says what differed.
- * The expected values come only from deployments.json.
+ * requires: /healthz 200; for each MCP path, "/" (the public MCP URL) and
+ * "/mcp" (its alias), the protected resource metadata 200 with that path's
+ * `resource` (`<publicOrigin>` for "/", `<publicOrigin>/mcp` for "/mcp") and
+ * `authorization_servers` exactly [cloudBase], and an unauthenticated POST
+ * 401 whose WWW-Authenticate resource_metadata names this deployment's own
+ * metadata URL for that path. Exits 1 and says what differed. The expected
+ * values come only from deployments.json and the Worker's own path rules.
  */
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
-const HOSTED = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PRM_PATH = "/.well-known/oauth-protected-resource";
+import { DEPLOYMENTS, MCP_PATHS, publicResource } from "../src/proxy.js";
+import { metadataPath } from "../src/metadata.js";
 
 export async function check(name, fetchBase, fetchImpl = fetch) {
-  const { deployments } = JSON.parse(readFileSync(path.join(HOSTED, "schemas", "deployments.json"), "utf8"));
-  const want = deployments.find((d) => d.name === name);
+  const want = DEPLOYMENTS.find((d) => d.name === name);
   if (!want) return [`unknown deployment ${JSON.stringify(name)}`];
   const base = (fetchBase ?? want.publicOrigin).replace(/\/+$/, "");
   const problems = [];
@@ -30,19 +29,24 @@ export async function check(name, fetchBase, fetchImpl = fetch) {
   const health = await get("/healthz");
   if (health.status !== 200) problems.push(`/healthz is ${health.status}, want 200`);
 
-  const prm = await get(PRM_PATH);
-  if (prm.status !== 200) problems.push(`${PRM_PATH} is ${prm.status}, want 200`);
-  else {
-    const doc = await prm.json();
-    if (doc.resource !== `${want.publicOrigin}/mcp`) problems.push(`resource is ${JSON.stringify(doc.resource)}, want ${want.publicOrigin}/mcp`);
-    if (JSON.stringify(doc.authorization_servers) !== JSON.stringify([want.cloudBase])) problems.push(`authorization_servers is ${JSON.stringify(doc.authorization_servers)}, want ${JSON.stringify([want.cloudBase])}`);
-  }
+  for (const mcpPath of MCP_PATHS) {
+    const prmPath = metadataPath(mcpPath);
+    const wantResource = publicResource(want.publicOrigin, mcpPath);
+    const prm = await get(prmPath);
+    if (prm.status !== 200) problems.push(`${prmPath} is ${prm.status}, want 200`);
+    else {
+      const doc = await prm.json();
+      if (doc.resource !== wantResource) problems.push(`${prmPath} resource is ${JSON.stringify(doc.resource)}, want ${wantResource}`);
+      if (JSON.stringify(doc.authorization_servers) !== JSON.stringify([want.cloudBase])) problems.push(`${prmPath} authorization_servers is ${JSON.stringify(doc.authorization_servers)}, want ${JSON.stringify([want.cloudBase])}`);
+    }
 
-  const post = await get("/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) });
-  if (post.status !== 401) problems.push(`unauthenticated POST /mcp is ${post.status}, want 401`);
-  const challenge = post.headers.get("www-authenticate") ?? "";
-  const wantUrl = `${want.publicOrigin}${PRM_PATH}/mcp`;
-  if (!challenge.includes(`resource_metadata="${wantUrl}"`)) problems.push(`WWW-Authenticate is ${JSON.stringify(challenge)}, want resource_metadata="${wantUrl}"`);
+    const post = await get(mcpPath, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) });
+    await post.body?.cancel();
+    if (post.status !== 401) problems.push(`unauthenticated POST ${mcpPath} is ${post.status}, want 401`);
+    const challenge = post.headers.get("www-authenticate") ?? "";
+    const wantUrl = `${want.publicOrigin}${prmPath}`;
+    if (!challenge.includes(`resource_metadata="${wantUrl}"`)) problems.push(`POST ${mcpPath} WWW-Authenticate is ${JSON.stringify(challenge)}, want resource_metadata="${wantUrl}"`);
+  }
   return problems;
 }
 

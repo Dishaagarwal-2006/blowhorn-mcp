@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { Validator } from "@cfworker/json-schema";
 import worker from "../src/index.js";
-import { DEPLOYMENTS, cloudBase, deployment, forwardHeaders, REQUEST_HEADERS } from "../src/proxy.js";
+import { DEPLOYMENTS, MCP_PATHS, cloudBase, deployment, forwardHeaders, REQUEST_HEADERS } from "../src/proxy.js";
 import { protectedResourceMetadata, publicChallenge } from "../src/metadata.js";
 import { RATE_LIMITER_BINDING } from "../src/ratelimit.js";
 import { ACCEPT, CONFIG, INIT, UNLIMITED, mockFetch } from "./support/harness.js";
@@ -44,14 +44,26 @@ test("the schema rejects a path, a trailing slash and a non-https origin", () =>
   }
 });
 
-test("a missing env is production; each known pair resolves to its own origin and resource", () => {
+test("a missing env is production; each known pair resolves to its own origin and both its resources", () => {
   assert.strictEqual(deployment({}).name, "production");
-  assert.strictEqual(deployment({}).resource, "https://mcp.blowhorn.ai/mcp");
+  assert.deepStrictEqual({ ...deployment({}).resources }, { "/": "https://mcp.blowhorn.ai", "/mcp": "https://mcp.blowhorn.ai/mcp" });
   assert.strictEqual(cloudBase({}), "https://cloud.blowhorn.ai");
   assert.strictEqual(deployment(PROD).name, "production");
+  assert.deepStrictEqual(deployment(PROD), deployment({}));
   assert.strictEqual(deployment(STAGING).name, "staging");
-  assert.strictEqual(deployment(STAGING).resource, "https://mcp-staging.blowhorn.ai/mcp");
+  assert.deepStrictEqual({ ...deployment(STAGING).resources }, { "/": "https://mcp-staging.blowhorn.ai", "/mcp": "https://mcp-staging.blowhorn.ai/mcp" });
   assert.strictEqual(deployment({ CLOUD_API_BASE: "https://staging-cloud.layer5.io/", PUBLIC_ORIGIN: "https://mcp-staging.blowhorn.ai/" }).name, "staging");
+  assert.ok(Object.isFrozen(deployment({}).resources));
+});
+
+test("forwardHeaders names the resource of the MCP path the client used, and refuses any other path", () => {
+  for (const [env, origin] of [[PROD, PROD.PUBLIC_ORIGIN], [STAGING, STAGING.PUBLIC_ORIGIN]]) {
+    assert.strictEqual(forwardHeaders(new Headers(), REQUEST_HEADERS, env, "/").get("X-Forwarded-Mcp-Resource"), origin);
+    assert.strictEqual(forwardHeaders(new Headers(), REQUEST_HEADERS, env, "/mcp").get("X-Forwarded-Mcp-Resource"), `${origin}/mcp`);
+    for (const bad of [undefined, "", "/foo", "/mcp/", "__proto__", "constructor"]) {
+      assert.throws(() => forwardHeaders(new Headers(), REQUEST_HEADERS, env, bad), /is not an MCP path/, String(bad));
+    }
+  }
 });
 
 test("a mismatched pair, an unknown base or an unknown origin resolves to nothing", () => {
@@ -67,68 +79,96 @@ test("a mismatched pair, an unknown base or an unknown origin resolves to nothin
   for (const env of bad) {
     assert.strictEqual(deployment(env), null, JSON.stringify(env));
     assert.strictEqual(cloudBase(env), null);
-    assert.throws(() => protectedResourceMetadata(env));
-    assert.throws(() => publicChallenge("", env));
-    assert.throws(() => forwardHeaders(new Headers(), REQUEST_HEADERS, env));
-  }
-});
-
-test("the production and staging documents are both valid against protected-resource.schema.json and name their own pair", () => {
-  const schema = read("schemas", "protected-resource.schema.json");
-  const validator = new Validator(schema);
-  for (const d of data.deployments) {
-    const doc = protectedResourceMetadata({ CLOUD_API_BASE: d.cloudBase, PUBLIC_ORIGIN: d.publicOrigin });
-    const result = validator.validate(doc);
-    assert.strictEqual(result.valid, true, `${d.name}: ${JSON.stringify(result.errors)}`);
-    assert.strictEqual(doc.resource, `${d.publicOrigin}/mcp`);
-    assert.deepStrictEqual(doc.authorization_servers, [d.cloudBase]);
-  }
-  assert.deepStrictEqual(schema.properties.resource.enum, data.deployments.map((d) => `${d.publicOrigin}/mcp`));
-  assert.deepStrictEqual(schema.properties.authorization_servers.items.enum, data.deployments.map((d) => d.cloudBase));
-  const guessed = { ...protectedResourceMetadata(PROD), resource: "https://evil.example/mcp" };
-  assert.strictEqual(validator.validate(guessed).valid, false, "an unknown resource is refused");
-  assert.strictEqual(validator.validate({ ...protectedResourceMetadata(PROD), authorization_servers: ["https://evil.example"] }).valid, false);
-});
-
-test("the protected resource schema holds each resource to its own issuer: no cross pair validates", () => {
-  const schema = read("schemas", "protected-resource.schema.json");
-  const validator = new Validator(schema);
-  assert.deepStrictEqual(
-    schema.oneOf.map((b) => [b.properties.resource.const, b.properties.authorization_servers.items.const]),
-    data.deployments.map((d) => [`${d.publicOrigin}/mcp`, d.cloudBase]),
-  );
-  for (const a of data.deployments) {
-    for (const b of data.deployments) {
-      if (a === b) continue;
-      const doc = { ...protectedResourceMetadata({ CLOUD_API_BASE: a.cloudBase, PUBLIC_ORIGIN: a.publicOrigin }), authorization_servers: [b.cloudBase] };
-      assert.strictEqual(validator.validate(doc).valid, false, `${a.name} resource with ${b.name} issuer`);
+    for (const mcpPath of MCP_PATHS) {
+      assert.throws(() => protectedResourceMetadata(mcpPath, env));
+      assert.throws(() => publicChallenge("", mcpPath, env));
+      assert.throws(() => forwardHeaders(new Headers(), REQUEST_HEADERS, env, mcpPath));
     }
   }
 });
 
-test("smoke-hosted holds a known base to its own issuer and lets another base name any issuer", async () => {
+/** Each deployment's (MCP path, resource) pairs, from deployments.json alone. */
+const resourcesOf = (d) => [["/", d.publicOrigin], ["/mcp", `${d.publicOrigin}/mcp`]];
+
+test("the production and staging documents, root and /mcp, are all valid against protected-resource.schema.json and name their own pair", () => {
+  const schema = read("schemas", "protected-resource.schema.json");
+  const validator = new Validator(schema);
+  for (const d of data.deployments) {
+    for (const [mcpPath, resource] of resourcesOf(d)) {
+      const doc = protectedResourceMetadata(mcpPath, { CLOUD_API_BASE: d.cloudBase, PUBLIC_ORIGIN: d.publicOrigin });
+      const result = validator.validate(doc);
+      assert.strictEqual(result.valid, true, `${d.name} ${mcpPath}: ${JSON.stringify(result.errors)}`);
+      assert.strictEqual(doc.resource, resource);
+      assert.deepStrictEqual(doc.authorization_servers, [d.cloudBase]);
+    }
+  }
+  assert.deepStrictEqual(schema.properties.resource.enum, data.deployments.flatMap((d) => resourcesOf(d).map(([, r]) => r)));
+  assert.deepStrictEqual(schema.properties.authorization_servers.items.enum, data.deployments.map((d) => d.cloudBase));
+  for (const resource of ["https://evil.example/mcp", "https://evil.example", "https://mcp.blowhorn.ai/", "https://mcp.blowhorn.ai/other"]) {
+    const guessed = { ...protectedResourceMetadata("/", PROD), resource };
+    assert.strictEqual(validator.validate(guessed).valid, false, `an unknown resource is refused: ${resource}`);
+  }
+  assert.strictEqual(validator.validate({ ...protectedResourceMetadata("/", PROD), authorization_servers: ["https://evil.example"] }).valid, false);
+});
+
+test("the protected resource schema holds each deployment's resources to its own issuer: no cross pair validates", () => {
+  const schema = read("schemas", "protected-resource.schema.json");
+  const validator = new Validator(schema);
+  assert.deepStrictEqual(
+    schema.oneOf.map((b) => [b.properties.resource.enum, b.properties.authorization_servers.items.const]),
+    data.deployments.map((d) => [resourcesOf(d).map(([, r]) => r), d.cloudBase]),
+  );
+  for (const a of data.deployments) {
+    for (const b of data.deployments) {
+      if (a === b) continue;
+      for (const mcpPath of MCP_PATHS) {
+        const doc = { ...protectedResourceMetadata(mcpPath, { CLOUD_API_BASE: a.cloudBase, PUBLIC_ORIGIN: a.publicOrigin }), authorization_servers: [b.cloudBase] };
+        assert.strictEqual(validator.validate(doc).valid, false, `${a.name} ${mcpPath} resource with ${b.name} issuer`);
+      }
+    }
+  }
+});
+
+test("smoke-hosted holds each metadata path to its own resource, a known base to its own issuer, and lets another base name any issuer", async () => {
   const { checkProtectedResource, prmSchema } = await import("../scripts/smoke-hosted.js");
-  const probe = async (base, doc) => {
+  const PRM = "/.well-known/oauth-protected-resource";
+  /** Serves `docs[path]` for each metadata path, as the Worker does. */
+  const probe = async (base, docs) => {
     const results = [];
     const report = { pass: (name) => results.push([name, "pass"]), fail: (name, detail) => results.push([name, "fail", detail]) };
-    const fetch = async () => new Response(JSON.stringify(doc), { status: 200, headers: { "Content-Type": "application/json" } });
+    const fetch = async (url) => new Response(JSON.stringify(docs[new URL(url).pathname]), { status: 200, headers: { "Content-Type": "application/json" } });
     await checkProtectedResource({ base, fetch, report });
     return results;
   };
-  const staging = protectedResourceMetadata(STAGING);
+  const staging = { [`${PRM}/mcp`]: protectedResourceMetadata("/mcp", STAGING), [PRM]: protectedResourceMetadata("/", STAGING) };
   assert.deepStrictEqual((await probe(STAGING.PUBLIC_ORIGIN, staging)).map((r) => r.slice(0, 2)), [["prm", "pass"], ["prm-root", "pass"], ["prm-same", "pass"]]);
-  const crossed = await probe(STAGING.PUBLIC_ORIGIN, { ...staging, authorization_servers: [PROD.CLOUD_API_BASE] });
+
+  // The old single document at both paths: the root one names the wrong resource.
+  const same = await probe(STAGING.PUBLIC_ORIGIN, { [`${PRM}/mcp`]: staging[`${PRM}/mcp`], [PRM]: staging[`${PRM}/mcp`] });
+  assert.deepStrictEqual(same.map((r) => r.slice(0, 2)), [["prm", "pass"], ["prm-root", "fail"]]);
+  assert.match(same[1][2], /resource https:\/\/mcp-staging\.blowhorn\.ai\/mcp is not https:\/\/mcp-staging\.blowhorn\.ai/);
+
+  const crossed = await probe(STAGING.PUBLIC_ORIGIN, Object.fromEntries(Object.entries(staging).map(([p, doc]) => [p, { ...doc, authorization_servers: [PROD.CLOUD_API_BASE] }])));
   assert.deepStrictEqual(crossed.map((r) => r.slice(0, 2)), [["prm", "fail"], ["prm-root", "fail"]]);
   assert.match(crossed[0][2], /authorization_servers is not \[https:\/\/staging-cloud\.layer5\.io\]/);
+
+  const drifted = await probe(STAGING.PUBLIC_ORIGIN, { ...staging, [PRM]: { ...staging[PRM], scopes_supported: ["openid"] } });
+  assert.deepStrictEqual(drifted.map((r) => r.slice(0, 2)), [["prm", "pass"], ["prm-root", "pass"], ["prm-same", "fail"]], "the two documents may differ only in resource");
+
   const local = "http://127.0.0.1:8787";
-  const other = new Validator(prmSchema(local)).validate({ ...staging, resource: `${local}/mcp`, authorization_servers: ["http://127.0.0.1:9999"] });
-  assert.strictEqual(other.valid, true, JSON.stringify(other.errors));
+  const validator = new Validator(prmSchema(local));
+  for (const resource of [local, `${local}/mcp`]) {
+    const other = validator.validate({ ...staging[PRM], resource, authorization_servers: ["http://127.0.0.1:9999"] });
+    assert.strictEqual(other.valid, true, JSON.stringify(other.errors));
+  }
 });
 
-test("production document stays exactly the published one", () => {
-  const expected = { resource: "https://mcp.blowhorn.ai/mcp", authorization_servers: ["https://cloud.blowhorn.ai"], bearer_methods_supported: ["header"], resource_name: "Blowhorn MCP" };
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(protectedResourceMetadata())), expected);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(protectedResourceMetadata(PROD))), expected);
+test("production documents stay exactly the published ones: the root and the /mcp alias", () => {
+  const doc = (resource) => ({ resource, authorization_servers: ["https://cloud.blowhorn.ai"], bearer_methods_supported: ["header"], resource_name: "Blowhorn MCP" });
+  for (const env of [{}, PROD]) {
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(protectedResourceMetadata("/", env))), doc("https://mcp.blowhorn.ai"));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(protectedResourceMetadata("/mcp", env))), doc("https://mcp.blowhorn.ai/mcp"));
+  }
 });
 
 test("wrangler.jsonc: top level is production, env.staging is the staging pair, each pair is known", () => {
@@ -170,43 +210,59 @@ test("healthz is ok for each known pair and not ok for a mismatch", async (t) =>
 
 test("a mismatched pair serves no metadata and sends nothing to Cloud", async (t) => {
   const env = { ...STAGING, PUBLIC_ORIGIN: PROD.PUBLIC_ORIGIN };
-  const meta = await run(t, env, new Request("https://mcp.blowhorn.ai/.well-known/oauth-protected-resource"));
-  assert.strictEqual(meta.response.status, 500);
-  const post = await run(t, env, new Request("https://mcp.blowhorn.ai/mcp", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer t" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INIT }) }));
-  assert.strictEqual(post.response.status, 500);
-  assert.strictEqual(post.calls.length, 0);
-});
-
-test("staging serves its own metadata and ignores the inbound Host", async (t) => {
-  for (const url of ["https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource", "https://evil.example/.well-known/oauth-protected-resource/mcp"]) {
-    const { response } = await run(t, STAGING, new Request(url, { headers: { Host: "evil.example" } }));
-    assert.strictEqual(response.status, 200);
-    assert.deepStrictEqual(await response.json(), {
-      resource: "https://mcp-staging.blowhorn.ai/mcp",
-      authorization_servers: ["https://staging-cloud.layer5.io"],
-      bearer_methods_supported: ["header"],
-      resource_name: "Blowhorn MCP",
-    });
+  for (const p of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+    const meta = await run(t, env, new Request(`https://mcp.blowhorn.ai${p}`));
+    assert.strictEqual(meta.response.status, 500, p);
+  }
+  for (const p of ["/", "/mcp"]) {
+    const post = await run(t, env, new Request(`https://mcp.blowhorn.ai${p}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer t" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INIT }) }));
+    assert.strictEqual(post.response.status, 500, p);
+    assert.strictEqual(post.calls.length, 0);
   }
 });
 
-test("staging carries /mcp to staging Cloud only, names the staging resource, and rewrites the challenge to the staging PRM", async (t) => {
-  const request = new Request("https://mcp-staging.blowhorn.ai/mcp", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: ACCEPT, Authorization: "Bearer t" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INIT }),
-  });
-  const { response, calls } = await run(t, STAGING, request, () => new Response("{}", { status: 401, headers: { "WWW-Authenticate": 'Bearer resource_metadata="https://staging-cloud.layer5.io/x"' } }));
-  assert.strictEqual(calls.length, 1);
-  assert.strictEqual(new URL(calls[0].url).origin, "https://staging-cloud.layer5.io");
-  assert.strictEqual(new URL(calls[0].url).pathname, "/mcp");
-  assert.strictEqual(new Headers(calls[0].init.headers).get("X-Forwarded-Mcp-Resource"), "https://mcp-staging.blowhorn.ai/mcp");
-  assert.strictEqual(response.status, 401);
-  assert.strictEqual(response.headers.get("WWW-Authenticate"), 'Bearer resource_metadata="https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource/mcp"');
-  const get = await run(t, STAGING, new Request("https://mcp-staging.blowhorn.ai/mcp"));
-  assert.strictEqual(get.response.status, 401);
-  assert.strictEqual(get.response.headers.get("WWW-Authenticate"), 'Bearer resource_metadata="https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource/mcp"');
-  assert.strictEqual(get.calls.length, 0);
+test("staging serves its own metadata at both paths, each with its own resource, and ignores the inbound Host", async (t) => {
+  const cases = [
+    ["https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource", "https://mcp-staging.blowhorn.ai"],
+    ["https://evil.example/.well-known/oauth-protected-resource", "https://mcp-staging.blowhorn.ai"],
+    ["https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource/mcp", "https://mcp-staging.blowhorn.ai/mcp"],
+    ["https://evil.example/.well-known/oauth-protected-resource/mcp", "https://mcp-staging.blowhorn.ai/mcp"],
+  ];
+  for (const [url, resource] of cases) {
+    const { response } = await run(t, STAGING, new Request(url, { headers: { Host: "evil.example" } }));
+    assert.strictEqual(response.status, 200, url);
+    assert.deepStrictEqual(await response.json(), {
+      resource,
+      authorization_servers: ["https://staging-cloud.layer5.io"],
+      bearer_methods_supported: ["header"],
+      resource_name: "Blowhorn MCP",
+    }, url);
+  }
+});
+
+test("staging carries / and /mcp to staging Cloud's /mcp only, names each path's staging resource, and rewrites each challenge to that path's staging PRM", async (t) => {
+  const paths = [
+    ["/", "https://mcp-staging.blowhorn.ai", "https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource"],
+    ["/mcp", "https://mcp-staging.blowhorn.ai/mcp", "https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource/mcp"],
+  ];
+  for (const [p, resource, prm] of paths) {
+    const request = new Request(`https://mcp-staging.blowhorn.ai${p}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: ACCEPT, Authorization: "Bearer t" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INIT }),
+    });
+    const { response, calls } = await run(t, STAGING, request, () => new Response("{}", { status: 401, headers: { "WWW-Authenticate": 'Bearer resource_metadata="https://staging-cloud.layer5.io/x"' } }));
+    assert.strictEqual(calls.length, 1, p);
+    assert.strictEqual(new URL(calls[0].url).origin, "https://staging-cloud.layer5.io");
+    assert.strictEqual(new URL(calls[0].url).pathname, "/mcp", `${p} is carried to Cloud's /mcp`);
+    assert.strictEqual(new Headers(calls[0].init.headers).get("X-Forwarded-Mcp-Resource"), resource, p);
+    assert.strictEqual(response.status, 401);
+    assert.strictEqual(response.headers.get("WWW-Authenticate"), `Bearer resource_metadata="${prm}"`, p);
+    const get = await run(t, STAGING, new Request(`https://mcp-staging.blowhorn.ai${p}`));
+    assert.strictEqual(get.response.status, 401, p);
+    assert.strictEqual(get.response.headers.get("WWW-Authenticate"), `Bearer resource_metadata="${prm}"`, p);
+    assert.strictEqual(get.calls.length, 0);
+  }
 });
 
 /** The real Worker for `env`, served on a local port, so the post-deploy check runs as the CLI does. */
@@ -238,8 +294,30 @@ test("scripts/check-deployment.js passes for each env against its own deployment
   assert.strictEqual((await cli("staging", staging)).code, 0);
   const cross = await cli("production", staging);
   assert.strictEqual(cross.code, 1);
-  assert.match(cross.stderr, /resource is "https:\/\/mcp-staging\.blowhorn\.ai\/mcp"/);
+  assert.match(cross.stderr, /\/\.well-known\/oauth-protected-resource resource is "https:\/\/mcp-staging\.blowhorn\.ai", want https:\/\/mcp\.blowhorn\.ai\n/);
+  assert.match(cross.stderr, /\/\.well-known\/oauth-protected-resource\/mcp resource is "https:\/\/mcp-staging\.blowhorn\.ai\/mcp"/);
   assert.match(cross.stderr, /authorization_servers is \["https:\/\/staging-cloud\.layer5\.io"\]/);
+  assert.match(cross.stderr, /POST \/ WWW-Authenticate .*want resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource"/);
+  assert.match(cross.stderr, /POST \/mcp WWW-Authenticate .*want resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource\/mcp"/);
   assert.strictEqual((await cli("staging", prod)).code, 1);
   assert.strictEqual((await cli("nope", prod)).code, 1);
+});
+
+test("scripts/check-deployment.js fails a Worker that answers the root with the /mcp document or challenge", async () => {
+  const { check } = await import("../scripts/check-deployment.js");
+  const PRM = "/.well-known/oauth-protected-resource";
+  // The pre-root Worker: one document (the /mcp resource) at both paths, and / a 404.
+  const old = async (url) => {
+    const p = new URL(url).pathname;
+    if (p === "/healthz") return new Response("{}", { status: 200 });
+    if (p === PRM || p === `${PRM}/mcp`) return Response.json(protectedResourceMetadata("/mcp"));
+    if (p === "/mcp") return new Response("{}", { status: 401, headers: { "WWW-Authenticate": `Bearer resource_metadata="https://mcp.blowhorn.ai${PRM}/mcp"` } });
+    return new Response("{}", { status: 404 });
+  };
+  const problems = await check("production", "https://mcp.blowhorn.ai", old);
+  assert.deepStrictEqual(problems, [
+    `${PRM} resource is "https://mcp.blowhorn.ai/mcp", want https://mcp.blowhorn.ai`,
+    "unauthenticated POST / is 404, want 401",
+    `POST / WWW-Authenticate is "", want resource_metadata="https://mcp.blowhorn.ai${PRM}"`,
+  ]);
 });

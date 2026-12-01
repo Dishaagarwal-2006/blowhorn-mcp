@@ -1,9 +1,11 @@
 # blowhorn-mcp-hosted: the public MCP edge
 
 `blowhorn-mcp-hosted` is a Cloudflare Worker, the permanent public MCP edge
-for <https://mcp.blowhorn.ai/mcp>: a transport proxy to Blowhorn Cloud's
-`/mcp` endpoint at <https://cloud.blowhorn.ai/mcp>. Clients connect at
-<https://mcp.blowhorn.ai/mcp>. The npm package elsewhere in this repo is the
+at <https://mcp.blowhorn.ai>: a transport proxy to Blowhorn Cloud's `/mcp`
+endpoint at <https://cloud.blowhorn.ai/mcp>. The public MCP URL is the
+origin root, <https://mcp.blowhorn.ai>. <https://mcp.blowhorn.ai/mcp> is an
+alias that keeps working and behaves the same; existing clients configured
+with it need no change. The npm package elsewhere in this repo is the
 desktop app's launcher, not a server clients should start.
 
 > **Status: deployed.** Version 0.2.0 is live at `https://mcp.blowhorn.ai`
@@ -11,16 +13,20 @@ desktop app's launcher, not a server clients should start.
 > and serves RFC 9728 protected-resource metadata locally. Cloud dynamic
 > client registration is on (layer5io/meshery-cloud#6402, shipped in Cloud
 > v1.0.367): `POST https://cloud.blowhorn.ai/oauth2/register` returns 400
-> asking for `redirect_uris`. End-to-end MCP OAuth client sign-in is still
-> waiting on Cloud accepting tokens whose audience is
-> `https://mcp.blowhorn.ai/mcp` when the Worker forwards them. Bearer
+> asking for `redirect_uris`. Cloud accepts tokens whose audience is either
+> public resource, `https://mcp.blowhorn.ai` or `https://mcp.blowhorn.ai/mcp`
+> (layer5io/meshery-cloud#6588, live at production-v1.0.408). Bearer
 > Cloud API tokens keep working. See [Cloud contract](#cloud-contract) and
 > [Tests](#tests). After a release, run `make hosted-smoke` (see
 > [Post-release smoke](#post-release-smoke)).
 
 ## What it does
 
-Clients connect at `https://mcp.blowhorn.ai/mcp`. The Worker is a transport
+Clients connect at `https://mcp.blowhorn.ai`, the public MCP URL, or at its
+alias `https://mcp.blowhorn.ai/mcp`. The two answer Streamable HTTP MCP
+identically: the same methods, Origin allowlist, rate limits (one shared
+budget), body bounds and organization-required handling, and both are carried
+to Cloud's `/mcp`. The Worker is a transport
 proxy: it carries MCP requests to Cloud's `/mcp` and Cloud's answer back,
 except a `GET` with no usable Bearer token, which is answered here (see the route table).
 It is not an MCP server, not an OAuth authorization server, and not a token
@@ -29,35 +35,51 @@ never forwards one to a REST API.
 
 Cloud owns the design-doc deployment URL and preferred token audience
 `https://cloud.blowhorn.ai/mcp` (see `internal/design/hosted-mcp-server.md`),
-token validation, and the tools. The Worker serves RFC 9728 protected resource
-metadata locally (`src/metadata.js`) with `resource` equal to the public connect
-URL `https://mcp.blowhorn.ai/mcp` (required by the MCP OAuth client) and
-`authorization_servers` naming `https://cloud.blowhorn.ai`. It rewrites
-Cloud's `401` `WWW-Authenticate`
-so `resource_metadata` points at this origin, and forwards every Bearer token to
-Cloud's `/mcp` unchanged.
+token validation, and the tools. Each public URL is its own protected
+resource, because the MCP OAuth client requires the metadata `resource` to
+match the URL it connected to: `https://mcp.blowhorn.ai` (the bare origin, no
+path, no trailing slash) for the root, and `https://mcp.blowhorn.ai/mcp` for
+the alias. The Worker serves one RFC 9728 document for each locally
+(`src/metadata.js`), both with `authorization_servers` naming
+`https://cloud.blowhorn.ai`. It rewrites Cloud's `401` `WWW-Authenticate` so
+`resource_metadata` points at this origin's document for the path the client
+used, and forwards every Bearer token to Cloud's `/mcp` unchanged.
 This Worker still serves no authorization server metadata, no registration, no
 authorize and no token endpoint.
 
 | Path | Methods | Goes to |
 |------|---------|---------|
 | `/healthz` | GET, HEAD | Answered here, no Cloud call: `{ ok, name, version }` |
-| `/mcp` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten). A GET with no usable Bearer token is answered here with the 401 challenge and is not forwarded |
-| `/.well-known/oauth-protected-resource/mcp` | GET, HEAD (OPTIONS answered here) | Answered here (RFC 9728) |
-| `/.well-known/oauth-protected-resource` | GET, HEAD (OPTIONS answered here) | Answered here (same document) |
+| `/` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The public MCP URL. `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource`). A GET with no usable Bearer token is answered here with the 401 challenge and is not forwarded |
+| `/mcp` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The alias, handled exactly as `/`: `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource/mcp`). A GET with no usable Bearer token is answered here with the 401 challenge and is not forwarded |
+| `/.well-known/oauth-protected-resource` | GET, HEAD (OPTIONS answered here) | Answered here (RFC 9728): the root resource, `resource` `https://mcp.blowhorn.ai` |
+| `/.well-known/oauth-protected-resource/mcp` | GET, HEAD (OPTIONS answered here) | Answered here (RFC 9728): the alias, `resource` `https://mcp.blowhorn.ai/mcp` |
 | `/.well-known/openai-apps-challenge` | GET, HEAD | Answered here from the `OPENAI_APPS_CHALLENGE` secret, or `404` when that secret is unset. See [OpenAI apps domain verification](#openai-apps-domain-verification) |
 
-Every other path is a `404` from the Worker and nothing is sent to Cloud.
-Another method on these paths is a `405` with `Allow`.
+Every other path (`/mcp/`, `/mcp/extra`, `/foo`, `//` and so on) is a `404`
+from the Worker and nothing is sent to Cloud. A query string does not change
+the route, and is never sent to Cloud. Another method on these paths is a
+`405` with `Allow`.
+
+The two metadata documents differ only in `resource`:
+
+```json
+{ "resource": "https://mcp.blowhorn.ai", "authorization_servers": ["https://cloud.blowhorn.ai"], "bearer_methods_supported": ["header"], "resource_name": "Blowhorn MCP" }
+{ "resource": "https://mcp.blowhorn.ai/mcp", "authorization_servers": ["https://cloud.blowhorn.ai"], "bearer_methods_supported": ["header"], "resource_name": "Blowhorn MCP" }
+```
+
+`schemas/protected-resource.schema.json` holds both, each deployment's two
+resources to its own issuer.
 
 What crosses the Worker, both ways, is filtered by an allowlist:
 
-- **Request to Cloud (`/mcp`):** `Authorization`, `Content-Type`, `Accept`,
+- **Request to Cloud (`/` and `/mcp`, both to Cloud's `/mcp`):** `Authorization`, `Content-Type`, `Accept`,
   `Mcp-Protocol-Version`, `Mcp-Session-Id`, `Last-Event-ID`, `traceparent`
   and `tracestate`, unchanged, plus the Worker's own
   `User-Agent: blowhorn-mcp-hosted/<version>` and
-  `X-Forwarded-Mcp-Resource: https://mcp.blowhorn.ai/mcp` (always the public
-  resource; a client-supplied value is overwritten). Nothing else: no
+  `X-Forwarded-Mcp-Resource`, the public resource of the path the client
+  used (`https://mcp.blowhorn.ai` on `/`, `https://mcp.blowhorn.ai/mcp` on
+  `/mcp`; a client-supplied value is overwritten). Nothing else: no
   `Cookie`, no `Host`, `Forwarded` or other `X-Forwarded-*`, no `X-Real-IP`
   or other client identity, no `Origin` or `Referer`, no Cloudflare `CF-*`
   header. The metadata routes are answered locally and never reach Cloud.
@@ -71,10 +93,10 @@ What crosses the Worker, both ways, is filtered by an allowlist:
   serve.
 - **Redirects** from Cloud are never followed and never passed on: the Worker
   answers `502` (`blowhorn-mcp-1013`).
-- **Unauthenticated GET.** A `GET /mcp` with no usable Bearer token is answered
+- **Unauthenticated GET.** A `GET /` or `GET /mcp` with no usable Bearer token is answered
   here with `401` and the public `WWW-Authenticate` Bearer challenge
-  (`resource_metadata` for this origin; see [Cloud contract](#cloud-contract)),
-  and Cloud is not called. A browser `Accept: text/html` therefore does not
+  (`resource_metadata` for this origin's document for that path; see
+  [Cloud contract](#cloud-contract)), and Cloud is not called. A browser `Accept: text/html` therefore does not
   become a `502` (`blowhorn-mcp-1013`). A GET that carries a usable Bearer
   token, and every POST and DELETE, are still forwarded.
 - **Bodies.** An answer is streamed to the client as it arrives, never
@@ -93,14 +115,14 @@ What crosses the Worker, both ways, is filtered by an allowlist:
   answers `400`, and one whose body is not JSON answers `400` (`-32700`). A
   request without a Bearer token is Cloud's to challenge, so its body is
   carried as is.
-- **Browsers.** On `/mcp`, a request without an `Origin` header is allowed; one
+- **Browsers.** On `/` and `/mcp`, a request without an `Origin` header is allowed; one
   with it must match `ALLOWED_ORIGINS` exactly, else `403`, and the preflight
-  is answered for allowed origins only. There is no wildcard CORS on `/mcp`.
+  is answered for allowed origins only. There is no wildcard CORS on either.
   The two protected resource metadata documents are public (RFC 9728) and
   are served to any origin with `Access-Control-Allow-Origin: *`; that does
-  not loosen `/mcp`.
+  not loosen `/` or `/mcp`.
 - **Rate limits.** Per network address on every request the Worker would
-  carry (`/mcp`, the metadata documents, and the OpenAI apps challenge), and per caller on a `tools/call`;
+  carry (`/`, `/mcp`, the metadata documents, and the OpenAI apps challenge), and per caller on a `tools/call`;
   over either, `429` with `Retry-After`. See [Rate limits](#rate-limits).
 - **Logs.** Workers Logs holds only the Worker's own lines:
   `upstream_failed` (the outcome, the route and the error's type, never a
@@ -117,15 +139,18 @@ a redirect.
 
 ### Connect a client
 
-A client that supports MCP OAuth needs only the URL, `https://mcp.blowhorn.ai/mcp`:
-it follows Cloud's `401` challenge to Cloud's authorization server. This
-works only once Cloud serves the contract in [Cloud contract](#cloud-contract).
+A client that supports MCP OAuth needs only the URL, `https://mcp.blowhorn.ai`:
+it follows the `401` challenge to the root metadata and on to Cloud's
+authorization server, and asks for a token for `https://mcp.blowhorn.ai`. A
+client configured with `https://mcp.blowhorn.ai/mcp` keeps working the same
+way with the `/mcp` resource. This relies on Cloud serving the contract in
+[Cloud contract](#cloud-contract).
 
-Clients that send a Cloud API token as a header keep working through the
-same route, if Cloud accepts that token on `/mcp`:
+Clients that send a Cloud API token as a header keep working through either
+URL, if Cloud accepts that token on `/mcp`:
 
 ```bash
-claude mcp add --transport http blowhorn-cloud https://mcp.blowhorn.ai/mcp \
+claude mcp add --transport http blowhorn-cloud https://mcp.blowhorn.ai \
   --header "Authorization: Bearer $BLOWHORN_CLOUD_TOKEN"
 ```
 
@@ -195,35 +220,45 @@ event for each call. Those now belong to Cloud, so:
 
 The Worker is deployed automatically on merge to `master`
 (`.github/workflows/hosted-deploy.yml`). A proxy in front of a Cloud that does
-not yet serve all of the following would take `https://mcp.blowhorn.ai/mcp`
-down for existing users. **Verify every item against the deployed Cloud first;
-do not merge this change before.** The Worker does not enforce any of it.
+not yet serve all of the following would take `https://mcp.blowhorn.ai` and
+`https://mcp.blowhorn.ai/mcp` down for existing users. **Verify every item
+against the deployed Cloud first; do not merge this change before.** The
+Worker does not enforce any of it.
 
-1. **Public resource vs Cloud deployment URL.** Clients of this Worker use
-   `https://mcp.blowhorn.ai/mcp` (https, no userinfo, query or fragment, path
-   exactly `/mcp`). The MCP OAuth client requires metadata `resource` to match
-   that connect URL, so the Worker's RFC 9728 document uses it. The Worker
-   forwards every request to Cloud at `https://cloud.blowhorn.ai/mcp` (the
-   design-doc deployment URL) and always sets `X-Forwarded-Mcp-Resource` to
-   the public resource so Cloud can check the token against that single
-   resource (layer5io/meshery-cloud#6452). Cloud must accept tokens whose
-   audience is the public resource on that proxied path. Never from `Host`,
-   other `X-Forwarded-*`, `Forwarded`, `Origin` or any other client request
-   header; the Worker forwards none of those, and overwrites a client-supplied
+1. **Public resources vs Cloud deployment URL.** Clients of this Worker use
+   `https://mcp.blowhorn.ai` (the public MCP URL: https, no userinfo, query,
+   fragment, path or trailing slash) or its alias
+   `https://mcp.blowhorn.ai/mcp` (path exactly `/mcp`). The MCP OAuth client
+   requires metadata `resource` to match the connect URL, so each has its own
+   RFC 9728 document. The Worker forwards every request on either path to
+   Cloud at `https://cloud.blowhorn.ai/mcp` (the design-doc deployment URL)
+   and always sets `X-Forwarded-Mcp-Resource` to the public resource of the
+   path the client used, so Cloud can check the token against that resource
+   (layer5io/meshery-cloud#6452). Cloud must accept tokens whose audience is
+   either public resource, with the forwarded resource naming the one the
+   client connected to. Both are in Cloud's `oauthMcpTrustedAudiences`
+   (layer5io/meshery-cloud#6588, live at production-v1.0.408), in canonical
+   form without a trailing slash. Never from `Host`, other `X-Forwarded-*`,
+   `Forwarded`, `Origin` or any other client request header; the Worker
+   forwards none of those, and overwrites a client-supplied
    `X-Forwarded-Mcp-Resource`.
-2. **The unauthenticated challenge.** `POST /mcp` with no `Authorization`
-   answers `401` with `WWW-Authenticate: Bearer resource_metadata="https://mcp.blowhorn.ai/.well-known/oauth-protected-resource/mcp"`
-   (the Worker rewrites Cloud's challenge when needed).
-3. **Metadata at both paths.** `GET /.well-known/oauth-protected-resource/mcp`
-   and `GET /.well-known/oauth-protected-resource` on this Worker answer `200`
-   JSON with `resource` exactly `https://mcp.blowhorn.ai/mcp` and
-   `authorization_servers` naming `https://cloud.blowhorn.ai`, which
-   serves discovery, registration, authorize (S256, one `resource` equal to
-   the public resource, else `invalid_target`) and token. Neither redirects.
-4. **Tokens.** An MCP OAuth token is bound to `https://mcp.blowhorn.ai/mcp` and
-   must be accepted on Cloud's `/mcp` when forwarded; Cloud's REST API rejects
-   it. A token for any other resource is refused on `/mcp`. The Worker
-   forwards the Bearer header unchanged.
+2. **The unauthenticated challenge.** `POST /` with no `Authorization`
+   answers `401` with `WWW-Authenticate: Bearer resource_metadata="https://mcp.blowhorn.ai/.well-known/oauth-protected-resource"`,
+   and `POST /mcp` with `WWW-Authenticate: Bearer resource_metadata="https://mcp.blowhorn.ai/.well-known/oauth-protected-resource/mcp"`
+   (the Worker rewrites Cloud's challenge to the path the client used).
+3. **Metadata at both paths.** `GET /.well-known/oauth-protected-resource`
+   answers `200` JSON with `resource` exactly `https://mcp.blowhorn.ai`, and
+   `GET /.well-known/oauth-protected-resource/mcp` with `resource` exactly
+   `https://mcp.blowhorn.ai/mcp`. Both name `authorization_servers`
+   `https://cloud.blowhorn.ai`, which serves discovery, registration,
+   authorize (S256, one `resource` equal to one of the two public resources,
+   else `invalid_target`) and token. Neither redirects.
+4. **Tokens.** Cloud's audiences for this Worker are
+   `https://mcp.blowhorn.ai` and `https://mcp.blowhorn.ai/mcp`. A token bound
+   to either must be accepted on Cloud's `/mcp` when forwarded from the path
+   of its resource; Cloud's REST API rejects it. A token for any other
+   resource is refused on `/mcp`. The Worker forwards the Bearer header
+   unchanged.
 5. **Legacy Cloud API tokens.** `/mcp` accepts them, serves the same
    tools (the seven reads and, from the U6 floor, the two approval-gated
    writes, then from the media floor the three media reads and the two media
@@ -233,7 +268,8 @@ do not merge this change before.** The Worker does not enforce any of it.
    not deploy.
 6. **No redirects** from `/mcp` or the metadata, and the whole MCP protocol
    (`initialize`, `notifications/*`, `tools/*`, `ping`, session headers, and
-   any stream Cloud serves) handled on `/mcp`.
+   any stream Cloud serves) handled on `/mcp`, whichever public path the
+   request arrived on.
 7. **Request parsing parity.** The Worker counts a `tools/call` by reading the
    JSON-RPC `method`, matching the key without regard to case. Cloud's decoder
    must read the same message the same way, or a call could skip the caller
@@ -246,9 +282,10 @@ do not merge this change before.** The Worker does not enforce any of it.
    allowlist and address limit. Closing that (a secret header checked at
    Cloud's edge, or mTLS) is a follow-up, not part of the OAuth argument.
 
-Also: the deploy workflow's smoke test only checks `401` on an
-unauthenticated `/mcp`. The fuller check, `resource_metadata=` in
-`WWW-Authenticate`, `resource` in the metadata, registration and, with a
+Also: the deploy workflow's smoke test checks `/healthz`, `401` on an
+unauthenticated `/mcp`, and through `scripts/check-deployment.js` both
+metadata documents' `resource` and issuer and both paths' `401`
+`resource_metadata`. The fuller check, registration and, with a
 token, the signed-in path, is the opt-in `make hosted-smoke`
 ([Post-release smoke](#post-release-smoke)); run it after every release.
 Moving any of it into the workflow is a workflow change, so a separate
@@ -297,12 +334,13 @@ preflight are never limited.
 
 | Limit | Config key | Key | Allowed | Checked |
 |-------|------------|-----|---------|---------|
-| Per network address | `address` | `CF-Connecting-IP`; an IPv6 address by its /64 | 1200 requests per 60 s | First, on every `/mcp`, metadata, and OpenAI apps challenge request, before the token is read |
+| Per network address | `address` | `CF-Connecting-IP`; an IPv6 address by its /64 | 1200 requests per 60 s | First, on every `/`, `/mcp`, metadata, and OpenAI apps challenge request, before the token is read |
 | Per caller | `caller` | The hex SHA-256 of the bearer token, never the token | 60 tool calls per 60 s | Once the token and the body parse, before any Cloud call; only `tools/call` counts |
 
-The address limit counts every `/mcp`, protected resource metadata, and
+The address limit counts every `/` and `/mcp`, protected resource metadata, and
 OpenAI apps challenge
-request, with or without a token: it
+request, with or without a token; `/` and `/mcp` share both budgets, so
+switching path resets neither. It
 is the only bound on a client that rotates through made-up tokens, since
 each new token gets its own caller bucket. So one address can still send as
 many requests a minute as the address limit allows (the table above) that
@@ -490,16 +528,17 @@ which resolves `cloudflare:workers` to the DurableObject stub in
 
 | File | What it holds |
 |------|---------------|
-| `test/worker.test.js` | Routes and methods, the Origin policy, the preflight, public metadata, the `CLOUD_API_BASE` guard |
+| `test/worker.test.js` | Routes and methods (`/` answering exactly as `/mcp`, and every other path a `404`), the Origin policy, the preflight, both public metadata documents, each path's challenge, the `CLOUD_API_BASE` guard |
+| `test/metadata.test.js`, `test/deployments.test.js` | Each metadata document's `resource` and each challenge's `resource_metadata` per path, production and staging; the known pairs, the protected resource schema, `deployment()` and `scripts/check-deployment.js` |
 | `test/openai-challenge.test.js` | The OpenAI apps challenge: the secret as `text/plain`, `404` when unset or blank, `HEAD` with no body, `405` on `POST`, no Cloud call |
 | `test/proxy.test.js` | Cloud's challenge and metadata relayed verbatim, header filtering both ways, body fidelity, redirects, streaming, size bounds, 502 and 504 |
-| `test/oauth-contract.test.js` | The official MCP SDK OAuth client through the Worker: 401, discovery, registration, code with S256 and the canonical `resource`, token, `tools/list`, `tools/call` |
+| `test/oauth-contract.test.js` | The official MCP SDK OAuth client through the Worker, at `/mcp` and at the root: 401, discovery, registration, code with S256 and the `resource` of the URL opened, token, `tools/list`, `tools/call`; a token for one path's resource refused on the other |
 | `test/ratelimit.test.js` | Both Durable Object limits, their config and README tables, the fail-closed paths |
 | `test/errors.test.js`, `test/vendor.test.js` | The error registry with its tombstones, and the vendored schema pin |
 | `test/check-cloud-version.test.js` | Version shapes: `production-vX.Y.Z` and `X.Y.Z`; `staging-N`, `N` and `staging-latest` (newer than every numbered staging build, never accepted as a minimum); anything else is unreadable and fails closed |
 | `test/require-node.test.js` | The deploy's Node check |
 | `test/connections-summary.test.js` | The `getConnections` page contract run against fixture pages: an unfiltered and a filtered summary sum to `totalCount`, the empty match (the blowhorn-mcp#70 shape, `totalCount` 0 with a positive summary) is rejected and zeros or no summary accepted, a partial page still sums to `totalCount`, status and type filters follow the same rule |
-| `test/smoke-hosted.test.js` | The logic of `scripts/smoke-hosted.js` against a local mock server: metadata schema and `resource`, the 401 challenge, registration `201`, skip and exit 0 without tokens, exit 1 on a failed check, the test account's PKCE sign-in (skip without it, skip at `/verification` or a page that needs a browser, the code exchanged and the SDK checks run), the exact tool list at each floor, the write-scope refusals, the media quota, the `getConnections` summary checks (a correct page passes, the blowhorn-mcp#70 shape is a named skip, an unfiltered mismatch fails), the no-Drive create and the optional upload, no secret in the output |
+| `test/smoke-hosted.test.js` | The logic of `scripts/smoke-hosted.js` against a local mock server: both metadata documents' schema and `resource`, the 401 challenge on `/` and `/mcp`, the root sign-in and its catalog checks, registration `201`, skip and exit 0 without tokens, exit 1 on a failed check, the test account's PKCE sign-in (skip without it, skip at `/verification` or a page that needs a browser, the code exchanged and the SDK checks run), the exact tool list at each floor, the write-scope refusals, the media quota, the `getConnections` summary checks (a correct page passes, the blowhorn-mcp#70 shape is a named skip, an unfiltered mismatch fails), the no-Drive create and the optional upload, no secret in the output |
 | `scripts/smoke-hosted.js` | **Opt-in live smoke against the deployed origin**, not a fake-upstream contract test and not run by `make hosted-check` or CI. See [Post-release smoke](#post-release-smoke) |
 
 **`test/oauth-contract.test.js` is a fake-upstream contract test.** Its Cloud is
@@ -517,7 +556,8 @@ with a real client, must pass before a change to this contract ships.
 | Path | What it is |
 |------|------------|
 | `src/index.js` | The Worker: routes, Origin policy, rate limits, the one-message rule |
-| `src/proxy.js` | Route table, header allowlists, bounded body read, the fetch to Cloud, failure answers |
+| `src/proxy.js` | Route table (`/` and `/mcp`, each with its resource), the deployments and their resources, header allowlists, bounded body read, the fetch to Cloud, failure answers |
+| `src/metadata.js` | The RFC 9728 document for each MCP path, and the `WWW-Authenticate` rewrite naming the path's document |
 | `src/auth.js` | Bearer token parsing, to key the caller limit |
 | `src/errors.js` | Each reported outcome's code, and the retired codes |
 | `src/ratelimit.js` | The RateLimiter Durable Object, its keys and the 429 |
@@ -535,8 +575,8 @@ with a real client, must pass before a change to this contract ships.
 | Var | Default | Meaning |
 |-----|---------|---------|
 | `CLOUD_API_BASE` | `https://cloud.blowhorn.ai` | Cloud base. With `PUBLIC_ORIGIN` it must be exactly one pair in `schemas/deployments.json` (see [Staging](#staging)), else the Worker refuses to serve (`/healthz` 500, no metadata, no Cloud call) |
-| `PUBLIC_ORIGIN` | `https://mcp.blowhorn.ai` | The public origin clients connect to. Names the metadata `resource` (`<origin>/mcp`), the `resource_metadata` URL in the 401 challenge and `X-Forwarded-Mcp-Resource`. Never taken from the inbound Host |
-| `ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed to call `/mcp` |
+| `PUBLIC_ORIGIN` | `https://mcp.blowhorn.ai` | The public origin clients connect to. Names both metadata `resource` values (`<origin>` for `/`, `<origin>/mcp` for `/mcp`), the `resource_metadata` URL in the 401 challenge for each path, and `X-Forwarded-Mcp-Resource`. Never taken from the inbound Host |
+| `ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed to call `/` and `/mcp` |
 | `RATE_LIMITS` | (required) | JSON string: `address` and `caller` limits, enforced by the `RATE_LIMITER` Durable Object. See [Rate limits](#rate-limits) |
 
 ## Deploy
@@ -545,13 +585,14 @@ CI deploys on every push to `master` that touches `hosted/**`
 (`.github/workflows/hosted-deploy.yml`), as two independent jobs. The
 production job (`production` environment) runs `make hosted-deploy`, then
 smoke-tests `/healthz` (200), unauthenticated `/mcp` (401), and that the
-metadata still names `https://cloud.blowhorn.ai` and
-`https://mcp.blowhorn.ai/mcp`. The staging job (its own concurrency group, not
+metadata still names `https://cloud.blowhorn.ai` with `https://mcp.blowhorn.ai`
+at the root document and `https://mcp.blowhorn.ai/mcp` at the `/mcp` one. The staging job (its own concurrency group, not
 the `production` environment) runs `make hosted-deploy-staging`; see
 [Staging](#staging). A failure in one never skips or undoes the other. Both
 jobs run `scripts/check-deployment.js` (expected values from
-`schemas/deployments.json`), which also holds the 401 challenge's
-`resource_metadata` to that deployment's own metadata URL. The staging job runs
+`schemas/deployments.json`), which holds both metadata documents to their
+own `resource`, and the unauthenticated `POST /` and `POST /mcp` challenges'
+`resource_metadata` to that deployment's own metadata URL for each path. The staging job runs
 only for `master` (a `workflow_dispatch` from another branch skips it). After
 the deploy, run the fuller
 [Post-release smoke](#post-release-smoke) by hand. The workflow can also be run
@@ -597,14 +638,18 @@ Node versions are split:
 ### Staging
 
 A second Worker, `blowhorn-mcp-hosted-staging` (`env.staging` in
-`wrangler.jsonc`, the same code), serves **`https://mcp-staging.blowhorn.ai/mcp`**
-in front of staging Cloud, so a client can be tested against the staging
-authorization server. Its metadata at
+`wrangler.jsonc`, the same code), serves **`https://mcp-staging.blowhorn.ai`**
+(and its alias `https://mcp-staging.blowhorn.ai/mcp`) in front of staging
+Cloud, so a client can be tested against the staging authorization server.
+Its metadata at
 `https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource` has
-`resource` `https://mcp-staging.blowhorn.ai/mcp` and `authorization_servers`
-`["https://staging-cloud.layer5.io"]`; its 401 challenge names the staging
-metadata URL, and the requests it carries go to `https://staging-cloud.layer5.io/mcp`
-with `X-Forwarded-Mcp-Resource` set to the staging resource.
+`resource` `https://mcp-staging.blowhorn.ai`, and at
+`https://mcp-staging.blowhorn.ai/.well-known/oauth-protected-resource/mcp`
+`resource` `https://mcp-staging.blowhorn.ai/mcp`; both have
+`authorization_servers` `["https://staging-cloud.layer5.io"]`. Its 401
+challenge names the staging metadata URL for the path used, and the requests
+it carries go to `https://staging-cloud.layer5.io/mcp` with
+`X-Forwarded-Mcp-Resource` set to that path's staging resource.
 
 - **Known pairs.** `schemas/deployments.json` (shape in
   `schemas/deployments.schema.json`) lists the only allowed
@@ -612,7 +657,8 @@ with `X-Forwarded-Mcp-Resource` set to the staging resource.
   var is the production value. A mismatched pair, an unknown base or an unknown
   origin makes the Worker refuse to serve. `wrangler.jsonc` and the code are
   held to that file by `test/deployments.test.js`, and the protected resource
-  schema allows only those two resources and issuers.
+  schema allows only each deployment's two resources (root and `/mcp`), each
+  pair with its own issuer.
 - **Isolation.** The separate Worker name is a separate `RateLimiter` Durable
   Object namespace, so no rate limit state is shared with production. Vars,
   bindings and migrations are declared again in `env.staging` (wrangler does not
@@ -624,8 +670,9 @@ with `X-Forwarded-Mcp-Resource` set to the staging resource.
   the `blowhorn.ai` zone. If it is not, the staging job fails and production is
   unaffected.
 - **Audience.** Token validation stays with Cloud. Cloud must accept tokens whose
-  audience is `https://mcp-staging.blowhorn.ai/mcp` (a Cloud-side allowlist);
-  the Worker neither checks nor relaxes that.
+  audience is `https://mcp-staging.blowhorn.ai` or
+  `https://mcp-staging.blowhorn.ai/mcp` (a Cloud-side allowlist,
+  `oauthMcpTrustedAudiences`); the Worker neither checks nor relaxes that.
 
 ### Post-release smoke
 
@@ -648,15 +695,17 @@ any failure:
 
 | Check | Expects |
 |-------|---------|
-| `prm`, `prm-root`, `prm-same` | Both metadata paths `200`, the same document, valid against `schemas/protected-resource.schema.json`, `resource` `<base>/mcp` (for production, `authorization_servers` matches the issuer advertised in `https://mcp.blowhorn.ai/.well-known/oauth-protected-resource`) |
+| `prm`, `prm-root`, `prm-same` | Both metadata paths `200` and valid against `schemas/protected-resource.schema.json`, each with its own `resource`: `prm` is `/.well-known/oauth-protected-resource/mcp` with `<base>/mcp`, `prm-root` is `/.well-known/oauth-protected-resource` with `<base>` (no trailing slash). For a known origin, `authorization_servers` is that deployment's issuer. `prm-same`: the two documents differ only in `resource` |
 | `as-metadata`, `as-metadata-root` | The issuer's RFC 8414 metadata at the path-inserted URL (`<origin>/.well-known/oauth-authorization-server/<issuer path>`) and at the origin root: `200`, valid against the SDK's RFC 8414 schema, `issuer` equal to the issuer the protected resource metadata names, with a `registration_endpoint` (for production `https://cloud.blowhorn.ai/oauth2/register`) |
 | `healthz` | `200` |
 | `mcp-get-401`, `mcp-post-401` | `GET /mcp` and `POST /mcp` `initialize` with no token: `401` and a Bearer challenge with `resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"` |
+| `mcp-get-401-root`, `mcp-post-401-root` | `GET /` and `POST /` `initialize` with no token: `401` and a Bearer challenge with `resource_metadata="<base>/.well-known/oauth-protected-resource"` |
 | `dcr`, `dcr-cleanup` | Registration of a public native client with a loopback redirect: `201`, a `client_id`, `token_endpoint_auth_method` `none` and no `client_secret`; then an RFC 7592 delete if the answer offers one |
 | `mcp-token-*` | With a token: the official SDK client's `initialize` negotiates `2025-11-25`, `tools/list` is exactly the set `schemas/hosted-mcp-tools.json` names for the live Cloud version (read from Cloud's `/api/system/version`, never assumed; no "at least" and no ignored extras), and one read `tools/call` succeeds. The file holds two floors on top of the pre-U6 set, and a live version gets the highest it meets. **U6 floor** (production Cloud 1.0.397, staging 6560): the six reads, `getPlatformSessions`, `insertContentItem` and `updateContentItem`, nine tools with no optional ones. **Media floor** (production 1.0.405, staging 6568): those nine plus `getMediaAssetQuota`, `listMediaAssets`, `getMediaAsset`, `createMediaAsset` and `completeMediaAsset`, fourteen with no optional ones. Cloud 1.0.397 to 1.0.404 and staging 6560 to 6567 are the nine: the media tools are extras there and fail. Below the U6 floor: the six reads with `getPlatformSessions` optional. Staging reports `staging-latest` while it tracks its moving head; that is newer than every numbered build, so it must list the fourteen. A missing or extra tool fails, and so does a Cloud version that cannot be fetched or parsed. `getUser` and `getFeaturesByOrganization` are in the contract (meshery/schemas `docs/mcp-operation-contract.md`) but not served, so no floor requires them. `getPlatformSessions` and the write tools must take `organizationId` |
 | `*-media-quota` | At the media floor, `getMediaAssetQuota` answers `200` with `driveConnections` as an array (empty, never null, when the caller has no Drive connection). The count is printed, never the connections. An empty array is the no-Drive signal that the next two checks read |
 | `*-connections-summary`, `*-connections-summary-kind`, `*-connections-summary-status`, `*-connections-summary-type` | `getConnections` pages (blowhorn-mcp#70), each valid against `schemas/get-connections-page.schema.json` and `scripts/connections-summary.js`: `statusSummary`, when present, sums to `totalCount`, because it is counted over the same filtered set as `connections` and `totalCount`, not the current page and not the unfiltered connections. The first check calls with no filter and `pageSize` 50; the others add `kind` `["youtube"]` (the issue's reproduction), a `status` and a `type` the unfiltered list does not use (an unused enum value when the input lists its values, else a clearly absent one). A filter the tool's `inputSchema` does not list is a named skip and is never sent. An unfiltered summary that does not sum to `totalCount`, a page that breaks the schema, and an `isError` result fail. A **filtered** call that matched nothing, or whose summary equals the unfiltered one, yet reports a positive summary is the known Cloud defect (its summary still counts every kind): a named skip that cites blowhorn-mcp#70, never a failure, so it cannot block an unrelated release; the expected answer is zeros or an omitted summary. Cloud's `getConnectionsStatusSummary` has to take the same kind, status and type predicates as the list. Without `SMOKE_HOSTED_ORGANIZATION_ID` they skip. Only counts are printed, never a connection |
 | `user-login`, `user-consent`, `user-authorize`, `user-token` | With the test account and no MCP token: an authorization code + PKCE (S256) grant for the client `dcr` registered, with no browser (see [Test account sign-in](#test-account-sign-in)). Sign-in sets a session cookie, consent is accepted, the code arrives on `http://127.0.0.1:8976/oauth/callback` with the `state` sent, and the `token_endpoint` answers `200` with a Bearer `access_token` (if it is a JWT, its `aud` includes `<base>/mcp`) |
+| `user-token-root`, `user-token-root-initialize`, `user-token-root-tools-list` | After the `/mcp` checks, a second test-account sign-in mints a token with `resource=<base>` (the root resource) the same way; `user-token-root` is that mint (a skip when a step needs a person, else a pass or a fail, including an `invalid_target`). With it, `initialize` and the same exact `tools/list` catalog check run against `/`. No tool is called with it |
 | `user-token-*` | The `mcp-token-*` checks with that access token. That token has the scopes `openid offline_access` only, so `user-token-write-scope` calls every write tool the live version lists (`insertContentItem` and `updateContentItem` from the U6 floor, plus `createMediaAsset` and `completeMediaAsset` from the media floor) with test-marked arguments and requires a real HTTP `403 insufficient_scope` for each; a success, or a `200` carrying an `isError` result, is a fail. Below the U6 floor it is a named skip. The smoke never sends a token with `content:write` unless `SMOKE_HOSTED_WRITE_TOKEN` is supplied, fails `user-token-write-scope` (calling no write tool) if the authorization server grants `content:write` to this token, and never signs in to Google or consents to Drive |
 | `write-token-media-create-no-drive` | Only when `SMOKE_HOSTED_WRITE_TOKEN` is set (a token for the `/mcp` audience that holds `content:write`, declared by that name) and its account's `driveConnections` is empty: `createMediaAsset` naming no connection must answer HTTP `404` with `meshery_cloud-3880`, and a success fails. The default test token never runs this: `createMediaAsset` is refused with `403 insufficient_scope` by `user-token-write-scope` like the other writes |
 | `write-token-media-upload` | The optional full upload, run only when `SMOKE_HOSTED_WRITE_TOKEN` is set **and** `driveConnections` is a non-empty array: `createMediaAsset` for a one-pixel PNG, a `PUT` of those bytes to the returned Drive session with the returned headers and no `Authorization` header, then `completeMediaAsset` must answer `ready`. The session URL is a one-file grant and is redacted from the output. When `SMOKE_HOSTED_WRITE_TOKEN` is unset no `write-token-*` step runs (the default test account has no Drive connection and no write scope); with a write token and no Drive connection the step is a named skip (`no Drive-connected test account`). It never attempts Google sign-in or Drive consent. A completed asset stays until its retention ends (30 days by default) because there is no hosted delete tool |
@@ -709,6 +758,11 @@ gets a user-bound token the way a native MCP client does, without a browser:
    (`grant_type=authorization_code`, `code_verifier`, `client_id`,
    `redirect_uri`, `resource=<base>/mcp`), and runs `user-token-*` with the
    access token.
+5. It repeats steps 1 to 4 once with `resource=<base>`, the root resource,
+   and runs `user-token-root-initialize` and `user-token-root-tools-list`
+   against `/` with that token. A run therefore signs in up to four times per
+   origin: `/mcp`, the root, and the wrong-audience mint, plus the
+   `invalid-target` probe on staging.
 
 Redirects are followed with the smoke User-Agent and never off the
 `authorization_endpoint`'s origin, except the loopback redirect. The test

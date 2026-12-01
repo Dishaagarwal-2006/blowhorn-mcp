@@ -10,7 +10,7 @@ import assert from "node:assert";
 import worker from "../src/index.js";
 import { CODES } from "../src/errors.js";
 import { MAX_REQUEST_BYTES, REQUEST_HEADERS, RESPONSE_HEADERS, TIMEOUT_MS, USER_AGENT } from "../src/proxy.js";
-import { ACCEPT, CLOUD, ENV, INIT, ISSUER, MCP, PRM, PRM_PATH, fakeCloud, mockFetch, plainHeaders } from "./support/harness.js";
+import { ACCEPT, CLOUD, ENV, INIT, ISSUER, MCP, PRM, PRM_PATH, ROOT, ROOT_RESOURCE, fakeCloud, mockFetch, plainHeaders } from "./support/harness.js";
 
 const TOKEN = "proxy-test-token-0123456789";
 const auth = { Authorization: `Bearer ${TOKEN}` };
@@ -27,8 +27,8 @@ test.after(() => {
   assert.ok(!logs.join("\n").includes(TOKEN), "the token appeared in a log line");
 });
 
-function post(message, headers = {}) {
-  return new Request(MCP, {
+function post(message, headers = {}, url = MCP) {
+  return new Request(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: ACCEPT, ...headers },
     body: typeof message === "string" || message instanceof Uint8Array ? message : JSON.stringify(message),
@@ -87,13 +87,13 @@ test("authenticated GET and DELETE /mcp go to Cloud, and Cloud's answer comes ba
   assert.ok(calls.every((c) => c.url === `${CLOUD}/mcp`));
 });
 
-test("both protected resource metadata paths are answered locally with the public resource and Cloud issuer", async (t) => {
+test("both protected resource metadata paths are answered locally, each with its own public resource, and the Cloud issuer", async (t) => {
   const calls = mockFetch(t, () => assert.fail("metadata must not call Cloud"));
-  for (const path of [PRM_PATH, "/.well-known/oauth-protected-resource"]) {
+  for (const [path, resource] of [[PRM_PATH, MCP], ["/.well-known/oauth-protected-resource", "https://mcp.blowhorn.ai"]]) {
     const res = await worker.fetch(new Request(`https://mcp.blowhorn.ai${path}`, { headers: { ...auth, Cookie: "sid=1", Accept: "application/json" } }), ENV, {});
     assert.strictEqual(res.status, 200, path);
     assert.deepStrictEqual(await res.json(), {
-      resource: MCP,
+      resource,
       authorization_servers: [ISSUER],
       bearer_methods_supported: ["header"],
       resource_name: "Blowhorn MCP",
@@ -161,22 +161,27 @@ test("only the allowlisted headers go to Cloud on /mcp, unchanged; no cookie, fo
   for (const name of Object.keys(dropped)) assert.ok(!(name.toLowerCase() in got) || name === "User-Agent" || name === "X-Forwarded-Mcp-Resource", name);
 });
 
-test("every forwarded /mcp request sets X-Forwarded-Mcp-Resource to the public resource", async (t) => {
+test("every forwarded request sets X-Forwarded-Mcp-Resource to the public resource of the path it arrived on", async (t) => {
   const cloud = fakeCloud({ legacyTokens: [TOKEN] });
   const calls = mockFetch(t, (url, init) => cloud.handle(url, init));
-  const res = await worker.fetch(post(initialize, auth), ENV, {});
-  assert.strictEqual(res.status, 200);
-  assert.strictEqual(sent(calls[0])["x-forwarded-mcp-resource"], MCP);
+  for (const [url, resource] of [[MCP, MCP], [ROOT, ROOT_RESOURCE]]) {
+    const before = calls.length;
+    const res = await worker.fetch(post(initialize, auth, url), ENV, {});
+    assert.strictEqual(res.status, 200, url);
+    assert.strictEqual(calls.length, before + 1);
+    assert.strictEqual(calls.at(-1).url, `${CLOUD}/mcp`, `${url} is carried to Cloud's /mcp`);
+    assert.strictEqual(sent(calls.at(-1))["x-forwarded-mcp-resource"], resource, url);
+  }
 });
 
-test("a client-supplied X-Forwarded-Mcp-Resource is overwritten with the public resource", async (t) => {
+test("a client-supplied X-Forwarded-Mcp-Resource is overwritten with the path's public resource", async (t) => {
   const cloud = fakeCloud({ legacyTokens: [TOKEN] });
   const calls = mockFetch(t, (url, init) => cloud.handle(url, init));
-  const forged = `${CLOUD}/mcp`;
-  const res = await worker.fetch(post(initialize, { ...auth, "X-Forwarded-Mcp-Resource": forged }), ENV, {});
-  assert.strictEqual(res.status, 200);
-  assert.strictEqual(sent(calls[0])["x-forwarded-mcp-resource"], MCP);
-  assert.notStrictEqual(sent(calls[0])["x-forwarded-mcp-resource"], forged);
+  for (const [url, resource, forged] of [[MCP, MCP, `${CLOUD}/mcp`], [MCP, MCP, ROOT_RESOURCE], [ROOT, ROOT_RESOURCE, MCP]]) {
+    const res = await worker.fetch(post(initialize, { ...auth, "X-Forwarded-Mcp-Resource": forged }, url), ENV, {});
+    assert.strictEqual(res.status, 200, `${url} ${forged}`);
+    assert.strictEqual(sent(calls.at(-1))["x-forwarded-mcp-resource"], resource, `${url} ${forged}`);
+  }
 });
 
 test("the upstream URL is the constant Cloud URL: never the inbound host, path suffix or query", async (t) => {
@@ -188,10 +193,19 @@ test("the upstream URL is the constant Cloud URL: never the inbound host, path s
     body: JSON.stringify(initialize),
   });
   assert.strictEqual((await worker.fetch(req, ENV, {})).status, 200);
+  const rootReq = new Request("https://evil.example/?redirect=https://evil.example&x=1#frag", {
+    method: "POST",
+    headers: { Host: "evil.example", "X-Forwarded-Host": "evil.example", "Content-Type": "application/json", Accept: ACCEPT, ...auth },
+    body: JSON.stringify(initialize),
+  });
+  assert.strictEqual((await worker.fetch(rootReq, ENV, {})).status, 200);
   const meta = await worker.fetch(new Request(`https://evil.example${PRM_PATH}?resource=https://evil.example`, { headers: { Host: "evil.example" } }), ENV, {});
   assert.strictEqual(meta.status, 200);
-  assert.deepStrictEqual(calls.map((c) => c.url), [`${CLOUD}/mcp`], "metadata is local; only /mcp reached Cloud");
+  const rootMeta = await worker.fetch(new Request("https://evil.example/.well-known/oauth-protected-resource?resource=https://evil.example", { headers: { Host: "evil.example" } }), ENV, {});
+  assert.strictEqual(rootMeta.status, 200);
+  assert.deepStrictEqual(calls.map((c) => c.url), [`${CLOUD}/mcp`, `${CLOUD}/mcp`], "metadata is local; only / and /mcp reached Cloud, both at Cloud's /mcp");
   assert.deepStrictEqual((await meta.json()).resource, MCP, "the metadata is the same whatever host asked");
+  assert.deepStrictEqual((await rootMeta.json()).resource, ROOT_RESOURCE, "the root metadata is the same whatever host asked");
 });
 
 test("the request body goes out as the exact bytes received, and redirects are never followed", async (t) => {

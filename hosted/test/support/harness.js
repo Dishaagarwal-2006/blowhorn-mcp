@@ -17,12 +17,20 @@ import { RATE_LIMITER_BINDING } from "../../src/ratelimit.js";
 
 export const MCP = "https://mcp.blowhorn.ai/mcp";
 export const MCP_ORIGIN = "https://mcp.blowhorn.ai";
+/** The public MCP URL, the origin root, as a client opens it. */
+export const ROOT = `${MCP_ORIGIN}/`;
 export const CLOUD = "https://cloud.blowhorn.ai";
-/** Protected resource URI / token audience for clients of this Worker (MCP SDK match). */
+/** Protected resource URI / token audience for clients of this Worker's /mcp alias (MCP SDK match). */
 export const CANONICAL_RESOURCE = MCP;
+/** Protected resource URI / token audience for clients of the root URL: the bare origin, no trailing slash. */
+export const ROOT_RESOURCE = MCP_ORIGIN;
+/** The audiences Cloud trusts for this Worker (oauthMcpTrustedAudiences): the root and /mcp. */
+export const TRUSTED_RESOURCES = Object.freeze([ROOT_RESOURCE, CANONICAL_RESOURCE]);
 export const ISSUER = CLOUD;
 export const PRM_PATH = "/.well-known/oauth-protected-resource/mcp";
 export const PRM = `${MCP_ORIGIN}${PRM_PATH}`;
+export const ROOT_PRM_PATH = "/.well-known/oauth-protected-resource";
+export const ROOT_PRM = `${MCP_ORIGIN}${ROOT_PRM_PATH}`;
 export const ACCEPT = "application/json, text/event-stream";
 export const CONFIG = { address: { limit: 1200, period: 60 }, caller: { limit: 60, period: 60 } };
 export const INIT = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } };
@@ -124,7 +132,10 @@ export function fakeCloud({ legacyTokens = [], leaky = false, sse = false } = {}
     const auth = headers.authorization;
     const token = /^Bearer (\S+)$/i.exec(auth ?? "")?.[1];
     const grant = token ? tokens.get(token) : undefined;
-    const ok = token && (legacyTokens.includes(token) || grant?.resource === CANONICAL_RESOURCE);
+    // A trusted audience, and the one the gateway says the client connected to: a root token on "/",
+    // a /mcp token on "/mcp". The fake's reading of the contract; Cloud's own check is Cloud's.
+    const audienceOk = TRUSTED_RESOURCES.includes(grant?.resource) && grant.resource === headers["x-forwarded-mcp-resource"];
+    const ok = token && (legacyTokens.includes(token) || audienceOk);
     if (!ok) return challenge(auth !== undefined);
     if (req.method === "GET") {
       if (!sse) return new Response(null, { status: 405, headers: { Allow: "POST" } });
@@ -162,7 +173,7 @@ export function fakeCloud({ legacyTokens = [], leaky = false, sse = false } = {}
     if (url.origin !== CLOUD) return new Response("unexpected host", { status: 599 });
     if (url.pathname === "/mcp") return mcp(req, headers);
 
-    if (url.pathname === PRM_PATH || url.pathname === "/.well-known/oauth-protected-resource") {
+    if (url.pathname === PRM_PATH || url.pathname === ROOT_PRM_PATH) {
       return json(200, { resource: CANONICAL_RESOURCE, authorization_servers: [ISSUER], bearer_methods_supported: ["header"] }, { "Cache-Control": "public, max-age=300" });
     }
     if (url.pathname === "/.well-known/oauth-authorization-server" || url.pathname === "/.well-known/openid-configuration") {
@@ -191,7 +202,7 @@ export function fakeCloud({ legacyTokens = [], leaky = false, sse = false } = {}
       else if (!client.redirect_uris.includes(q.get("redirect_uri"))) problems.push("redirect_uri not registered");
       if (q.get("response_type") !== "code") problems.push("response_type");
       if (q.get("code_challenge_method") !== "S256" || !q.get("code_challenge")) problems.push("S256 challenge missing");
-      if (q.getAll("resource").length !== 1 || q.get("resource") !== CANONICAL_RESOURCE) problems.push("resource is not exactly the canonical resource");
+      if (q.getAll("resource").length !== 1 || !TRUSTED_RESOURCES.includes(q.get("resource"))) problems.push("resource is not exactly one trusted resource");
       if (problems.length) return json(400, { error: "invalid_request", error_description: problems.join("; ") });
       const code = randomUUID();
       codes.set(code, { client_id: q.get("client_id"), redirect_uri: q.get("redirect_uri"), challenge: q.get("code_challenge"), resource: q.get("resource") });
@@ -208,7 +219,7 @@ export function fakeCloud({ legacyTokens = [], leaky = false, sse = false } = {}
       codes.delete(form.get("code"));
       if (grant.client_id !== form.get("client_id") || grant.redirect_uri !== form.get("redirect_uri")) return fail("invalid_grant");
       if (b64url(createHash("sha256").update(form.get("code_verifier") ?? "").digest()) !== grant.challenge) return fail("invalid_grant");
-      if (form.get("resource") !== CANONICAL_RESOURCE || grant.resource !== CANONICAL_RESOURCE) return fail("invalid_target");
+      if (form.get("resource") !== grant.resource || !TRUSTED_RESOURCES.includes(grant.resource)) return fail("invalid_target");
       const access_token = `mcp-opaque-${randomUUID()}`;
       tokens.set(access_token, { resource: grant.resource, client_id: grant.client_id });
       return json(200, { access_token, token_type: "Bearer", expires_in: 3600 });

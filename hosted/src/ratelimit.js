@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * Per-caller and per-address rate limits on /mcp. One enforcer: the
+ * Per-caller and per-address rate limits on the MCP routes ("/" and its
+ * alias "/mcp", one shared budget). One enforcer: the
  * RateLimiter Durable Object bound as RATE_LIMITER (wrangler.jsonc,
  * durable_objects and migrations). Cloudflare's simple `ratelimits` bindings
  * do not enforce on a live worker (cloudflare/workers-sdk#16097), so this
@@ -13,7 +14,7 @@
  * to storage on every check so an eviction does not reset it. limit()
  * returns { success, retryAfter }.
  *
- * index.js checks the address limit on every /mcp request but a preflight,
+ * index.js checks the address limit on every MCP request but a preflight,
  * before anything else, and the caller limit once the token and the body
  * parse, before any Cloud call, counting one for a tools/call message and
  * nothing for any other. A refused request answers 429 with Retry-After
