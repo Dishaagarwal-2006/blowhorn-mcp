@@ -5,16 +5,17 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+## 1.4.0
+
 - Listings, the README, plugins, the skill and server.json use the public
   URL https://mcp.blowhorn.ai. https://mcp.blowhorn.ai/mcp still works
-  as an alias.
-
+  as an alias (blowhorn-ai/blowhorn-mcp#107).
 - The hosted gateway (`hosted/`, blowhorn-mcp-hosted) is permanent, the
   public MCP edge for `https://mcp.blowhorn.ai/mcp`, not an interim proxy to
   retire. Its `/healthz` no longer reports `interim: true`; it answers
-  `{ ok, name, version }`. Nothing else changes.
+  `{ ok, name, version }` (blowhorn-ai/blowhorn-mcp#103). Nothing else changes.
 - The hosted gateway answers MCP at the root, `https://mcp.blowhorn.ai`, the
-  public MCP URL (blowhorn-ai/blowhorn#735), as well as at
+  public MCP URL (blowhorn-ai/blowhorn#735, blowhorn-ai/blowhorn-mcp#106), as well as at
   `https://mcp.blowhorn.ai/mcp`, which keeps working as an alias. Staging is
   the same at `https://mcp-staging.blowhorn.ai`. Both paths behave the same
   (methods, Origin allowlist, one shared rate limit budget, body bounds,
