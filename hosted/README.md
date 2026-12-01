@@ -230,7 +230,7 @@ do not merge this change before.** The Worker does not enforce any of it.
    writes; see `schemas/hosted-mcp-tools.json`) and records the activity event for
    each `tools/call` itself, in the caller's name. This must be proven by a
    Cloud test; the Worker no longer does any of it. If Cloud cannot do it, do
-   do not deploy.
+   not deploy.
 6. **No redirects** from `/mcp` or the metadata, and the whole MCP protocol
    (`initialize`, `notifications/*`, `tools/*`, `ping`, session headers, and
    any stream Cloud serves) handled on `/mcp`.
