@@ -6,29 +6,41 @@
  * Audience / resource note (design vs public edge):
  * internal/design/hosted-mcp-server.md makes Cloud's canonical resource and
  * token audience https://cloud.blowhorn.ai/mcp when clients talk to Cloud
- * directly. This Worker is the public edge at
- * https://mcp.blowhorn.ai/mcp: the official MCP OAuth client requires the
- * metadata `resource` to match the URL (or origin) it connected to, so the
- * document's `resource` is https://mcp.blowhorn.ai/mcp. The Worker still
- * forwards every Bearer token to Cloud's /mcp unchanged; Cloud must accept
- * that audience on the proxied path (the Cloud contract in hosted/README.md).
+ * directly. This Worker is the public edge, and it answers MCP at two URLs:
+ * the origin root https://mcp.blowhorn.ai (the public MCP URL) and
+ * https://mcp.blowhorn.ai/mcp (an alias). The official MCP OAuth client
+ * requires the metadata `resource` to match the URL it connected to, so each
+ * URL has its own RFC 9728 document: /.well-known/oauth-protected-resource
+ * names the root resource (the bare origin, no path, no trailing slash), and
+ * /.well-known/oauth-protected-resource/mcp names <origin>/mcp. A 401
+ * challenge names the document for the path the client used. The Worker still
+ * forwards every Bearer token to Cloud's /mcp unchanged; Cloud accepts both
+ * resources as audiences (the Cloud contract in hosted/README.md).
  * authorization_servers always names Cloud's Blowhorn issuer.
  *
- * The document is pinned by hosted/schemas/protected-resource.schema.json and
- * held by test/metadata.test.js.
+ * The documents are pinned by hosted/schemas/protected-resource.schema.json
+ * and held by test/metadata.test.js and test/deployments.test.js.
  */
-import { DEFAULT_BASE, PUBLIC_ORIGIN, PUBLIC_RESOURCE, deployment } from "./proxy.js";
+import { DEFAULT_BASE, MCP_PATHS, PUBLIC_ORIGIN, deployment } from "./proxy.js";
 
-export { PUBLIC_ORIGIN, PUBLIC_RESOURCE };
-/** Cloud's /mcp path the Worker forwards to (design canonical deployment). */
-export const CLOUD_MCP_PATH = `${DEFAULT_BASE}/mcp`;
+export { PUBLIC_ORIGIN };
 /** Cloud's authorization server issuer on the Blowhorn host. */
 export const AUTHORIZATION_SERVER = DEFAULT_BASE;
-/** Path-inserted and root RFC 9728 paths this Worker serves. */
-export const PRM_PATH = "/.well-known/oauth-protected-resource/mcp";
+/** The RFC 9728 well-known prefix; the root resource's document lives here with no suffix. */
 export const PRM_ROOT = "/.well-known/oauth-protected-resource";
-/** Production's absolute metadata URL named in WWW-Authenticate. */
-export const PRM_URL = `${PUBLIC_ORIGIN}${PRM_PATH}`;
+/** The path-inserted RFC 9728 document for the /mcp resource. */
+export const PRM_PATH = `${PRM_ROOT}/mcp`;
+
+/**
+ * The RFC 9728 document path for `mcpPath` (one of MCP_PATHS): the well-known
+ * prefix with the resource's path inserted after it, so "/" is
+ * /.well-known/oauth-protected-resource and "/mcp" is
+ * /.well-known/oauth-protected-resource/mcp. Throws for any other path.
+ */
+export function metadataPath(mcpPath) {
+  if (!MCP_PATHS.includes(mcpPath)) throw new Error(`metadataPath: ${JSON.stringify(mcpPath)} is not an MCP path`);
+  return mcpPath === "/" ? PRM_ROOT : `${PRM_ROOT}${mcpPath}`;
+}
 
 /** The env's deployment (src/proxy.js deployment); throws when it is not a known pair, which callers have already refused. */
 function resolve(env) {
@@ -38,14 +50,16 @@ function resolve(env) {
 }
 
 /**
- * The protected resource metadata document. `resource` is the public Worker
- * URL clients connect to; `authorization_servers` is Cloud's Blowhorn issuer.
- * Both come from the env's known pair; the default env is production.
+ * The protected resource metadata document for `mcpPath` (one of MCP_PATHS).
+ * `resource` is the public Worker URL of that path; `authorization_servers`
+ * is Cloud's Blowhorn issuer. Both come from the env's known pair; the
+ * default env is production. The two documents differ only in `resource`.
  */
-export function protectedResourceMetadata(env = {}) {
+export function protectedResourceMetadata(mcpPath, env = {}) {
   const d = resolve(env);
+  metadataPath(mcpPath);
   return Object.freeze({
-    resource: d.resource,
+    resource: d.resources[mcpPath],
     authorization_servers: Object.freeze([d.cloudBase]),
     bearer_methods_supported: Object.freeze(["header"]),
     resource_name: "Blowhorn MCP",
@@ -54,12 +68,13 @@ export function protectedResourceMetadata(env = {}) {
 
 /**
  * Rewrite a Cloud `WWW-Authenticate` value so `resource_metadata` names this
- * Worker's public RFC 9728 document. Other Bearer params (error, scope, realm)
- * are kept. When the header is missing or not a Bearer challenge, returns a
- * fresh challenge that only names the metadata URL.
+ * Worker's public RFC 9728 document for `mcpPath`, the MCP path the client
+ * used (one of MCP_PATHS). Other Bearer params (error, scope, realm) are
+ * kept. When the header is missing or not a Bearer challenge, returns a fresh
+ * challenge that only names the metadata URL.
  */
-export function publicChallenge(wwwAuthenticate, env = {}) {
-  const prmUrl = `${resolve(env).publicOrigin}${PRM_PATH}`;
+export function publicChallenge(wwwAuthenticate, mcpPath, env = {}) {
+  const prmUrl = `${resolve(env).publicOrigin}${metadataPath(mcpPath)}`;
   const value = String(wwwAuthenticate || "").trim();
   if (!value || !/^Bearer\b/i.test(value)) {
     return `Bearer resource_metadata="${prmUrl}"`;

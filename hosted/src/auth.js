@@ -2,7 +2,8 @@
 /*
  * The Bearer token in an Authorization header. It is read to key the
  * per-caller rate limit by its hash (src/ratelimit.js), and to tell a
- * GET /mcp with no usable token from one that is forwarded (src/index.js).
+ * GET on an MCP route ("/" or "/mcp") with no usable token from one that is
+ * forwarded (src/index.js).
  * A missing or malformed value is not a token. On GET that request is
  * answered here and not forwarded; on any other method the header still
  * goes to Cloud unchanged. The gateway does not validate, interpret or

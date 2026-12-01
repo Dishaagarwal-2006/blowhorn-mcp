@@ -9,6 +9,25 @@ launcher's, which every listing file follows.
   public MCP edge for `https://mcp.blowhorn.ai/mcp`, not an interim proxy to
   retire. Its `/healthz` no longer reports `interim: true`; it answers
   `{ ok, name, version }`. Nothing else changes.
+- The hosted gateway answers MCP at the root, `https://mcp.blowhorn.ai`, the
+  public MCP URL (blowhorn-ai/blowhorn#735), as well as at
+  `https://mcp.blowhorn.ai/mcp`, which keeps working as an alias. Staging is
+  the same at `https://mcp-staging.blowhorn.ai`. Both paths behave the same
+  (methods, Origin allowlist, one shared rate limit budget, body bounds,
+  organization-required handling) and both are carried to Cloud's `/mcp`;
+  every other path is still a `404`. The root RFC 9728 document,
+  `/.well-known/oauth-protected-resource`, now names the root resource
+  (`https://mcp.blowhorn.ai`, no trailing slash), and
+  `/.well-known/oauth-protected-resource/mcp` keeps naming
+  `https://mcp.blowhorn.ai/mcp`. Every `401` challenge, the gateway's own and
+  Cloud's rewritten one, names the metadata for the path the client used, and
+  `X-Forwarded-Mcp-Resource` names that path's resource. Cloud accepts both
+  as audiences (layer5io/meshery-cloud#6588). The post-deploy check and the
+  hosted smoke cover both paths: both metadata documents, the unauthenticated
+  `GET` and `POST` on `/` and `/mcp`, and a second test-account sign-in that
+  mints a root-audience token and runs `initialize` and the exact
+  `tools/list` against `/` (the new checks carry `-root` in their names; the
+  `/mcp` check names are unchanged).
 - Hosted smoke: `getConnections` pages are held to a contract, a
   `statusSummary` counted over the same filtered set as `connections` and
   `totalCount` when `kind`, `status` or `type` is set (blowhorn-mcp#70). A

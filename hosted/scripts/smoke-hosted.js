@@ -10,15 +10,20 @@
  *   npm run smoke:hosted --prefix hosted [-- --base URL]
  *   make hosted-smoke
  *
- * Checks: protected resource metadata at both paths (held to
+ * Checks: protected resource metadata for both MCP URLs, the root and the
+ * /mcp alias, each with its own resource (held to
  * schemas/protected-resource.schema.json), the issuer's authorization server
- * metadata, /healthz, the unauthenticated 401 challenge on GET and POST /mcp,
- * dynamic client registration, and, only when a token or the test account
- * is in the environment, the signed-in MCP path through the official SDK
- * client, including the getConnections statusSummary contract (blowhorn-mcp#70,
+ * metadata, /healthz, the unauthenticated 401 challenge on GET and POST to
+ * "/" and "/mcp", each naming the metadata for its own path, dynamic client
+ * registration, and, only when a token or the test account is in the
+ * environment, the signed-in MCP path through the official SDK client,
+ * including the getConnections statusSummary contract (blowhorn-mcp#70,
  * scripts/connections-summary.js). With the test account (and no MCP token)
  * it signs in headlessly with authorization code + PKCE for the registered
- * client, catching the code on the loopback redirect. A check whose input is missing, or that
+ * client, catching the code on the loopback redirect, once for the /mcp
+ * resource (the full signed-in checks on /mcp) and once for the root
+ * resource (initialize and the exact tools/list on "/", the -root checks).
+ * A check whose input is missing, or that
  * needs a person (email verification, a Cloudflare challenge, a consent
  * page with no plain form), is skipped with the reason; any failure exits 1.
  *
@@ -38,8 +43,8 @@ import { Validator } from "@cfworker/json-schema";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { OAuthClientInformationFullSchema, OAuthMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { DEFAULT_BASE, DEPLOYMENTS, VERSION } from "../src/proxy.js";
-import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
+import { DEFAULT_BASE, DEPLOYMENTS, VERSION, publicResource } from "../src/proxy.js";
+import { AUTHORIZATION_SERVER, PUBLIC_ORIGIN, metadataPath, protectedResourceMetadata } from "../src/metadata.js";
 import { defaultUrl } from "./check-cloud-version.js";
 import { checkConnectionsPage, judgeFilteredPage } from "./connections-summary.js";
 import { BELOW_FLOOR_OPTIONAL, BELOW_FLOOR_REQUIRED, MEDIA_CREATE_TOOL, MEDIA_QUOTA_TOOL, WRITE_SCOPE, WRITE_TOOLS, expectedToolsForCloudVersion, floorVersionRequiring } from "./hosted-tools.js";
@@ -156,15 +161,27 @@ export function normalizeBase(raw) {
 }
 
 /**
+ * The MCP URLs the smoke checks, each with the suffix its check names carry:
+ * "/mcp" keeps the original names (history stays comparable), and "/", the
+ * public MCP URL, adds "-root".
+ */
+export const MCP_TARGETS = Object.freeze([
+  Object.freeze({ path: "/mcp", suffix: "" }),
+  Object.freeze({ path: "/", suffix: "-root" }),
+]);
+
+/**
  * The checked-in PRM schema for `base`. A known public origin (production or
- * staging, schemas/deployments.json) is held to it as is, its resource to its
- * own issuer; for another base only the allowed resource and issuer values
- * move, and the known-pair constraint is dropped.
+ * staging, schemas/deployments.json) is held to it as is, its resources to
+ * its own issuer; for another base only the allowed resource values (that
+ * base's root and /mcp resources) and issuer values move, and the known-pair
+ * constraint is dropped.
  */
 export function prmSchema(base) {
-  if (PRM_SCHEMA.properties.resource.enum.includes(`${base}/mcp`)) return PRM_SCHEMA;
+  const resources = MCP_TARGETS.map((t) => publicResource(base, t.path));
+  if (resources.every((r) => PRM_SCHEMA.properties.resource.enum.includes(r))) return PRM_SCHEMA;
   const schema = structuredClone(PRM_SCHEMA);
-  schema.properties.resource.enum = [`${base}/mcp`];
+  schema.properties.resource.enum = resources;
   delete schema.properties.authorization_servers.items.enum;
   delete schema.oneOf;
   return schema;
@@ -214,15 +231,23 @@ function zodErrors(result) {
   return result.error.issues.map((i) => `${i.path.join(".") || "(root)"} ${i.message}`).join("; ");
 }
 
-/** GET both RFC 9728 paths; returns the issuer to follow, or undefined. */
+/**
+ * GET the RFC 9728 document of each MCP URL (`prm` for /mcp, `prm-root` for
+ * the root), each held to its own resource; then `prm-same` requires the two
+ * to agree on everything but `resource`. Returns the issuer to follow, or
+ * undefined.
+ */
 export async function checkProtectedResource(ctx) {
   const { base, fetch, report } = ctx;
   const validator = new Validator(prmSchema(base));
-  const expected = protectedResourceMetadata();
+  const expected = protectedResourceMetadata("/mcp");
   // A known public origin is held to its own issuer (schemas/deployments.json).
   const known = DEPLOYMENTS.find((d) => d.publicOrigin === base);
   const docs = [];
-  for (const [name, p] of [["prm", PRM_PATH], ["prm-root", PRM_ROOT]]) {
+  for (const { path: mcpPath, suffix } of MCP_TARGETS) {
+    const name = `prm${suffix}`;
+    const p = metadataPath(mcpPath);
+    const wantResource = publicResource(base, mcpPath);
     const res = await fetch(`${base}${p}`, { headers: { Accept: "application/json" } });
     const doc = await readJson(res);
     const problems = [];
@@ -231,7 +256,7 @@ export async function checkProtectedResource(ctx) {
     else {
       const result = validator.validate(doc);
       if (!result.valid) problems.push(`schema: ${schemaErrors(result)}`);
-      if (doc.resource !== `${base}/mcp`) problems.push(`resource ${doc.resource} is not ${base}/mcp`);
+      if (doc.resource !== wantResource) problems.push(`resource ${doc.resource} is not ${wantResource}`);
       if (known && JSON.stringify(doc.authorization_servers) !== JSON.stringify([known.cloudBase])) problems.push(`authorization_servers is not [${known.cloudBase}]`);
       if (JSON.stringify(doc.bearer_methods_supported) !== JSON.stringify(expected.bearer_methods_supported)) problems.push("bearer_methods_supported is not [header]");
       if (doc.resource_name !== expected.resource_name) problems.push(`resource_name is not ${expected.resource_name}`);
@@ -239,15 +264,17 @@ export async function checkProtectedResource(ctx) {
     const detail = `GET ${p} ${res.status}${doc ? ` resource=${doc.resource} authorization_servers=${JSON.stringify(doc.authorization_servers)}` : ""}`;
     if (problems.length) report.fail(name, `${detail} (${problems.join("; ")})`);
     else report.pass(name, detail);
-    docs.push(problems.length ? undefined : doc);
+    docs.push(problems.length ? undefined : { path: p, doc });
   }
   if (docs.some((d) => !d)) return undefined;
-  if (JSON.stringify(docs[0]) !== JSON.stringify(docs[1])) {
-    report.fail("prm-same", `${PRM_PATH} and ${PRM_ROOT} answer different documents`);
+  const [first, ...rest] = docs.map(({ path: p, doc }) => ({ path: p, shared: JSON.stringify({ ...doc, resource: undefined }) }));
+  const differs = rest.find((d) => d.shared !== first.shared);
+  if (differs) {
+    report.fail("prm-same", `${first.path} and ${differs.path} differ in more than resource`);
     return undefined;
   }
-  report.pass("prm-same", "both paths answer the same document");
-  return docs[0].authorization_servers[0];
+  report.pass("prm-same", `${docs.map((d) => d.path).join(" and ")} differ only in resource`);
+  return docs[0].doc.authorization_servers[0];
 }
 
 function sameOrigin(url, base) {
@@ -316,21 +343,32 @@ function initializeBody() {
   return JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: EXPECTED_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: CLIENT_NAME_PREFIX, version: VERSION } } });
 }
 
-function postInitialize(ctx, authorization) {
-  const headers = { "Content-Type": "application/json", Accept: ACCEPT };
-  if (authorization) headers.Authorization = authorization;
-  return ctx.fetch(`${ctx.base}/mcp`, { method: "POST", headers, body: initializeBody() });
+/** The URL of an MCP path ("/" or "/mcp") at the base under test. */
+function mcpUrl(base, mcpPath) {
+  return mcpPath === "/" ? `${base}/` : `${base}${mcpPath}`;
 }
 
-/** GET and POST /mcp with no token: 401 and a Bearer challenge naming this origin's metadata. */
+function postInitialize(ctx, authorization, mcpPath = "/mcp") {
+  const headers = { "Content-Type": "application/json", Accept: ACCEPT };
+  if (authorization) headers.Authorization = authorization;
+  return ctx.fetch(mcpUrl(ctx.base, mcpPath), { method: "POST", headers, body: initializeBody() });
+}
+
+/**
+ * GET and POST with no token on each MCP URL: 401 and a Bearer challenge
+ * naming this origin's metadata for that path (`mcp-get-401` and
+ * `mcp-post-401` on /mcp, the same names with `-root` on "/").
+ */
 export async function checkUnauthenticated(ctx) {
   const { base, fetch, report } = ctx;
-  const wantMetadata = `resource_metadata="${base}${PRM_PATH}"`;
-  const tries = [
-    ["mcp-get-401", "GET /mcp", () => fetch(`${base}/mcp`, { headers: { Accept: "text/event-stream" } })],
-    ["mcp-post-401", "POST /mcp initialize", () => postInitialize(ctx)],
-  ];
-  for (const [name, label, send] of tries) {
+  const tries = MCP_TARGETS.flatMap(({ path: mcpPath, suffix }) => {
+    const wantMetadata = `resource_metadata="${base}${metadataPath(mcpPath)}"`;
+    return [
+      [`mcp-get-401${suffix}`, `GET ${mcpPath}`, wantMetadata, () => fetch(mcpUrl(base, mcpPath), { headers: { Accept: "text/event-stream" } })],
+      [`mcp-post-401${suffix}`, `POST ${mcpPath} initialize`, wantMetadata, () => postInitialize(ctx, undefined, mcpPath)],
+    ];
+  });
+  for (const [name, label, wantMetadata, send] of tries) {
     const res = await send();
     await res.body?.cancel();
     const challenge = res.headers.get("WWW-Authenticate") || "";
@@ -1231,9 +1269,11 @@ async function checkMediaUpload(ctx, label, client, tools, quota) {
  * minted without content:write, so every write tool is also called and must be refused. `scope` is the
  * scope string the authorization server granted, when known: a token minted without content:write whose
  * granted scope names it fails, and its write tools are not called. `writeToken` declares a token supplied
- * with content:write: it is the only kind the media create and upload steps run for.
+ * with content:write: it is the only kind the media create and upload steps run for. `mcpPath` is the MCP
+ * URL to connect to ("/mcp" by default, or "/", the root). `catalogOnly` stops after initialize and the
+ * exact tools/list: the root pass checks that a root-audience token gets the same catalog, not every tool again.
  */
-export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false, scope, writeToken = false } = {}) {
+export async function checkSignedIn(ctx, label, token, { withoutWriteScope = false, scope, writeToken = false, mcpPath = "/mcp", catalogOnly = false } = {}) {
   const { base, report, env } = ctx;
   const answers = [];
   const fetch = async (input, init) => {
@@ -1244,29 +1284,31 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     return res;
   };
   const client = new Client({ name: CLIENT_NAME_PREFIX, version: VERSION });
-  const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } }, fetch });
+  const transport = new StreamableHTTPClientTransport(new URL(mcpUrl(base, mcpPath)), { requestInit: { headers: { Authorization: `Bearer ${token}` } }, fetch });
+  // The original /mcp lines stay as they were; another path names itself.
+  const at = mcpPath === "/mcp" ? "" : ` on ${mcpPath}`;
   try {
     try {
       await client.connect(transport);
     } catch (err) {
-      report.fail(`${label}-initialize`, `initialize failed: ${err?.message ?? err}`);
+      report.fail(`${label}-initialize`, `initialize${at} failed: ${err?.message ?? err}`);
       return;
     }
     const version = transport.protocolVersion;
-    if (version === EXPECTED_PROTOCOL_VERSION) report.pass(`${label}-initialize`, `initialize 200 protocolVersion=${version} server=${client.getServerVersion()?.name}`);
-    else report.fail(`${label}-initialize`, `initialize protocolVersion=${version} (expected ${EXPECTED_PROTOCOL_VERSION})`);
+    if (version === EXPECTED_PROTOCOL_VERSION) report.pass(`${label}-initialize`, `initialize${at} 200 protocolVersion=${version} server=${client.getServerVersion()?.name}`);
+    else report.fail(`${label}-initialize`, `initialize${at} protocolVersion=${version} (expected ${EXPECTED_PROTOCOL_VERSION})`);
 
     let tools;
     try {
       ({ tools } = await client.listTools());
     } catch (err) {
-      report.fail(`${label}-tools-list`, `tools/list failed: ${err?.message ?? err}`);
+      report.fail(`${label}-tools-list`, `tools/list${at} failed: ${err?.message ?? err}`);
       return;
     }
     const names = tools.map((t) => t.name);
     const cloudVersion = await liveCloudVersion(ctx);
     const expected = cloudVersion.error ? { error: cloudVersion.error } : expectedToolsForCloudVersion(ctx.cloud.kind, cloudVersion.raw);
-    const detail = `tools/list 200 tools=${names.join(",")}`;
+    const detail = `tools/list${at} 200 tools=${names.join(",")}`;
     if (expected.error) {
       report.fail(`${label}-tools-list`, `${detail} (cannot tell which tools to expect: ${expected.error})`);
       return;
@@ -1280,6 +1322,7 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
     const why = [missing.length && `missing ${missing.join(",")}`, extra.length && `extra ${extra.join(",")}`, noSelector.length && `no organizationId on ${noSelector.join(",")}`].filter(Boolean);
     if (why.length) report.fail(`${label}-tools-list`, `${detail} (${why.join("; ")}; Cloud ${ctx.cloud.kind} ${expected.version})`);
     else report.pass(`${label}-tools-list`, `${detail} (Cloud ${ctx.cloud.kind} ${expected.version})`);
+    if (catalogOnly) return;
 
     const overGranted = withoutWriteScope && hasScope(scope, WRITE_SCOPE);
     const writeTools = WRITE_TOOLS.filter((n) => expected.required.includes(n));
@@ -1318,6 +1361,36 @@ export async function checkSignedIn(ctx, label, token, { withoutWriteScope = fal
   } finally {
     await client.close().catch(() => {});
   }
+}
+
+/**
+ * The root pass of the test-account flow: a second sign-in that mints a user
+ * token for the root resource (`<base>`, no path), then initialize and the
+ * exact tools/list against "/" with it. The mint's own steps run on a child
+ * report, so the /mcp sign-in's check names keep their history; its outcome
+ * is one `user-token-root` line (a skip when a step needs a person, else a
+ * pass or a fail), followed by `user-token-root-initialize` and
+ * `user-token-root-tools-list`.
+ */
+export async function checkRootSignedIn(ctx, as, clientId, email, password) {
+  const resource = publicResource(ctx.base, "/");
+  const child = { ...ctx, report: new Report(() => {}, ctx.secrets) };
+  let token;
+  try {
+    token = await obtainUserToken(child, as, clientId, email, password, { resource });
+  } catch (err) {
+    ctx.report.fail("user-token-root", `could not mint a token for ${resource}: ${err?.message ?? err}`);
+    return;
+  }
+  const last = child.report.results.at(-1);
+  if (!token) {
+    const detail = `resource ${resource}: ${last ? `${last.name} ${last.status}: ${last.detail}` : "no token minted"}`;
+    if (last?.status === "skip") ctx.report.skip("user-token-root", detail);
+    else ctx.report.fail("user-token-root", detail);
+    return;
+  }
+  ctx.report.pass("user-token-root", `resource ${resource}: ${last.detail}`);
+  await checkSignedIn(ctx, "user-token-root", token, { mcpPath: "/", catalogOnly: true });
 }
 
 /**
@@ -1441,7 +1514,11 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   } else if (!registered) report.skip("user-token", "test account sign-in skipped: no client_id, the dcr check failed");
   else {
     userToken = await step("user-token", () => obtainUserToken(ctx, as, registered.clientId, email, password));
-    if (userToken) await step("user-token-initialize", () => checkSignedIn(ctx, "user-token", userToken, { withoutWriteScope: true, scope: ctx.scopes?.get(userToken) }));
+    if (userToken) {
+      await step("user-token-initialize", () => checkSignedIn(ctx, "user-token", userToken, { withoutWriteScope: true, scope: ctx.scopes?.get(userToken) }));
+      // The root URL is the public one: a token for the root resource must get the same catalog on "/".
+      await step("user-token-root", () => checkRootSignedIn(ctx, as, registered.clientId, email, password));
+    }
   }
   if (wrongAud) await step("wrong-audience", () => checkWrongAudience(ctx, wrongAud.value));
   else if (userToken) {

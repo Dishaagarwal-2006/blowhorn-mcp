@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://mcp.blowhorn.ai/schemas/protected-resource.schema.json",
   "title": "OAuthProtectedResourceMetadata",
-  "description": "RFC 9728 protected resource metadata the Worker serves at its public origin. resource is the public connect URL (MCP SDK requires it to match the URL the client opened). authorization_servers names Cloud's authorization server issuer. Only the pairs in deployments.json are allowed: production (https://mcp.blowhorn.ai/mcp, issuer https://cloud.blowhorn.ai) and staging (https://mcp-staging.blowhorn.ai/mcp, issuer https://staging-cloud.layer5.io); oneOf holds each resource to its own issuer, so a document can never mix one deployment's resource with another's issuer; test/deployments.test.js holds the enums and the pairs to that file. The Worker forwards Bearer tokens to the same Cloud's /mcp.",
+  "description": "RFC 9728 protected resource metadata the Worker serves at its public origin, one document per MCP URL. resource is the public connect URL (MCP SDK requires it to match the URL the client opened): the bare origin with no path and no trailing slash for the root document (/.well-known/oauth-protected-resource), and <origin>/mcp for the /mcp alias (/.well-known/oauth-protected-resource/mcp). authorization_servers names Cloud's authorization server issuer. Only the deployments in deployments.json are allowed: production (https://mcp.blowhorn.ai and https://mcp.blowhorn.ai/mcp, issuer https://cloud.blowhorn.ai) and staging (https://mcp-staging.blowhorn.ai and https://mcp-staging.blowhorn.ai/mcp, issuer https://staging-cloud.layer5.io); oneOf holds each deployment's resources to its own issuer, so a document can never mix one deployment's resource with another's issuer; test/deployments.test.js holds the enums and the pairs to that file. The Worker forwards Bearer tokens to the same Cloud's /mcp.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -14,7 +14,10 @@
     {
       "properties": {
         "resource": {
-          "const": "https://mcp.blowhorn.ai/mcp"
+          "enum": [
+            "https://mcp.blowhorn.ai",
+            "https://mcp.blowhorn.ai/mcp"
+          ]
         },
         "authorization_servers": {
           "items": {
@@ -26,7 +29,10 @@
     {
       "properties": {
         "resource": {
-          "const": "https://mcp-staging.blowhorn.ai/mcp"
+          "enum": [
+            "https://mcp-staging.blowhorn.ai",
+            "https://mcp-staging.blowhorn.ai/mcp"
+          ]
         },
         "authorization_servers": {
           "items": {
@@ -39,9 +45,11 @@
   "properties": {
     "resource": {
       "type": "string",
-      "description": "Public MCP resource URI clients of this Worker use (must match the connect URL for the MCP OAuth client).",
+      "description": "Public MCP resource URI clients of this Worker use (must match the connect URL for the MCP OAuth client): the origin root, or the /mcp alias.",
       "enum": [
+        "https://mcp.blowhorn.ai",
         "https://mcp.blowhorn.ai/mcp",
+        "https://mcp-staging.blowhorn.ai",
         "https://mcp-staging.blowhorn.ai/mcp"
       ]
     },

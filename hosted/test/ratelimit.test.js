@@ -24,7 +24,8 @@ const ORIGIN = "https://app.example.test";
 const BASE_ENV = { CLOUD_API_BASE: "https://cloud.blowhorn.ai", ALLOWED_ORIGINS: ORIGIN };
 const CONFIG = { address: { limit: 1200, period: 60 }, caller: { limit: 60, period: 60 } };
 const MCP = "https://mcp.blowhorn.ai/mcp";
-const PRM = "https://mcp.blowhorn.ai/.well-known/oauth-protected-resource/mcp";
+const ROOT = "https://mcp.blowhorn.ai/";
+const PRM ="https://mcp.blowhorn.ai/.well-known/oauth-protected-resource/mcp";
 const INIT = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } };
 const auth = { Authorization: `Bearer ${TOKEN}`, "CF-Connecting-IP": IP };
 
@@ -99,8 +100,8 @@ function durableEnv(limits = CONFIG) {
   return env;
 }
 
-function post(body, headers = auth) {
-  return new Request(MCP, {
+function post(body, headers = auth, url = MCP) {
+  return new Request(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
     body,
@@ -333,6 +334,21 @@ test("a body that does not parse is not counted and gets the gateway's usual par
   assert.strictEqual(res.status, 400);
   assert.deepStrictEqual(await res.json(), { jsonrpc: "2.0", error: { code: -32700, message: "Parse error: Invalid JSON" }, id: null });
   assert.strictEqual(env.keys.caller.length, 0);
+});
+
+test("the root and /mcp spend one caller budget and one address budget: switching path does not reset either", async (t) => {
+  const calls = mockCloudOk(t);
+  captureLogs(t);
+  const env = envWith({ caller: (n) => n <= 3 });
+  const statuses = [];
+  for (const url of [MCP, ROOT, MCP, ROOT, MCP]) statuses.push((await worker.fetch(post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: CALL[0], params: CALL[1] }), auth, url), env, {})).status);
+  assert.deepStrictEqual(statuses, [200, 200, 200, 429, 429]);
+  assert.strictEqual(new Set(env.keys.caller).size, 1, "one caller key whichever path");
+  assert.strictEqual(calls.length, 3);
+  for (const url of [ROOT, MCP]) {
+    const res = await worker.fetch(post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INIT }), { ...auth, "CF-Connecting-IP": IP }, url), envWith({ address: false }), {});
+    await assertRefused(res, "address");
+  }
 });
 
 test("a burst of tool calls passes up to the limit, then is refused", async (t) => {

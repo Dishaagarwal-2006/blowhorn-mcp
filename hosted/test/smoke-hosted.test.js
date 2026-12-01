@@ -17,7 +17,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_BASE } from "../src/proxy.js";
-import { AUTHORIZATION_SERVER, PRM_PATH, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
+import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
 import { TOOLS_CONTRACT, WRITE_TOOLS, expectedToolsForCloudVersion } from "../scripts/hosted-tools.js";
 import { toolsContractProblems } from "../scripts/tools-contract.js";
 import { CLIENT_NAME_PREFIX, ENV_NAMES, EXPECTED_TOOLS, OPTIONAL_TOOLS, REDIRECT_URI, STAGING_ACCOUNT_UNPROVISIONED, USER_AGENT, WRONG_AUDIENCE_RESOURCE, run } from "../scripts/smoke-hosted.js";
@@ -36,6 +36,8 @@ const SESSION = "session-cookie-value-0123456789abcdef";
 const CONSENT_BINDING = "consent-binding-value-0123456789abcdef";
 const CODE = "authorization-code-0123456789abcdef";
 const USER = "pkce-user-access-token-0123456789abcdef";
+/** The token the mock mints for the root resource: accepted on "/" only. */
+const ROOT_USER = "pkce-root-access-token-0123456789abcdef";
 const REFRESH = "pkce-refresh-token-0123456789abcdef";
 const ACCOUNT = { BLOWHORN_MCP_TEST_EMAIL: EMAIL, BLOWHORN_MCP_TEST_PASSWORD: PASSWORD };
 const STAGING_PASSWORD = "staging-account-password-0123456789";
@@ -192,7 +194,7 @@ async function mockOrigin(t, options = {}) {
       res.writeHead(status, { "Content-Type": "application/json", ...headers });
       res.end(JSON.stringify(doc));
     };
-    const { prm, issuer, issuerPath, registration } = state.urls;
+    const { prm, prmRoot, issuer, issuerPath, registration } = state.urls;
     const redirect = (status, location, headers = {}) => {
       res.writeHead(status, { Location: location, ...headers });
       res.end();
@@ -272,12 +274,14 @@ async function mockOrigin(t, options = {}) {
         if (form.get("code") !== CODE || challenge !== state.authorize.get("code_challenge")) return json(400, { error: "invalid_grant" });
         const resource = form.get("resource") ?? state.authorize.get("resource");
         const wrongMint = `${state.urls.origin}/mcp`;
-        const access = resource === wrongMint || (options.mintForeign && resource === WRONG_AUDIENCE_RESOURCE) ? WRONG : USER;
+        if (resource === state.urls.rootResource && options.refuseRoot) return json(400, { error: "invalid_target", error_description: "root resource not trusted" });
+        const access = resource === wrongMint || (options.mintForeign && resource === WRONG_AUDIENCE_RESOURCE) ? WRONG : resource === state.urls.rootResource ? ROOT_USER : USER;
         return json(200, { access_token: access, token_type: "bearer", expires_in: 3600, scope: options.grantScope ?? "openid offline_access", refresh_token: REFRESH });
       }
       case `GET ${PRM_PATH}`:
+        return json(200, { ...protectedResourceMetadata("/mcp"), resource: state.urls.resource, authorization_servers: [issuer], ...options.prm });
       case "GET /.well-known/oauth-protected-resource":
-        return json(200, { ...protectedResourceMetadata(), resource: state.urls.resource, authorization_servers: [issuer], ...options.prm });
+        return json(200, { ...protectedResourceMetadata("/"), resource: state.urls.rootResource, authorization_servers: [issuer], ...options.prm, ...options.prmRoot });
       case `GET ${asPath}`:
         return json(200, asDoc);
       case "GET /.well-known/oauth-authorization-server":
@@ -301,16 +305,24 @@ async function mockOrigin(t, options = {}) {
         state.deleted.push(req.headers.authorization);
         res.writeHead(204);
         return res.end();
+      case "GET /":
+      case "POST /":
       case "GET /mcp":
       case "POST /mcp": {
         const auth = req.headers.authorization;
+        const root = url.pathname === "/";
+        // Each path names its own metadata; options.challenge breaks both, options.rootChallenge only the root.
+        const pathChallenge = root ? (options.rootChallenge ?? options.challenge ?? `Bearer resource_metadata="${prmRoot}"`) : challenge;
         if (!auth) {
-          if (options.mcpOpen) return json(200, {});
-          return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
+          if (options.mcpOpen || (root && options.rootOpen)) return json(200, {});
+          return json(401, { error: "unauthorized" }, { "WWW-Authenticate": pathChallenge });
         }
-        if (auth === `Bearer ${WRONG}` && options.bareWrongAudience) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
-        if (auth === `Bearer ${WRONG}`) return json(401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${prm}"` });
-        if (![GOOD, LEGACY, USER].some((t) => auth === `Bearer ${t}`)) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": challenge });
+        if (auth === `Bearer ${WRONG}` && options.bareWrongAudience) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": pathChallenge });
+        if (auth === `Bearer ${WRONG}`) return json(401, { error: "invalid_token" }, { "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${root ? prmRoot : prm}"` });
+        // Audience-bound tokens: the root token on "/" only, the /mcp token on "/mcp" only (as the Worker names the path's resource to Cloud).
+        const accepted = root ? [GOOD, LEGACY, ROOT_USER] : [GOOD, LEGACY, USER];
+        if (!accepted.some((t) => auth === `Bearer ${t}`)) return json(401, { error: "unauthorized" }, { "WWW-Authenticate": pathChallenge });
+        state.paths = [...(state.paths ?? []), `${req.method} ${url.pathname} ${auth === `Bearer ${ROOT_USER}` ? "root-token" : auth === `Bearer ${USER}` ? "user-token" : "other"}`];
         const body = text ? JSON.parse(text) : undefined;
         if (body?.method === "tools/call") state.calls.push(body.params);
         // Without content:write a write tool is refused as Cloud refuses it, unless a test makes it succeed.
@@ -345,7 +357,9 @@ async function production(t, options) {
   mock.state.urls = {
     origin: DEFAULT_BASE,
     resource: `${PUBLIC_ORIGIN}/mcp`,
+    rootResource: PUBLIC_ORIGIN,
     prm: `${PUBLIC_ORIGIN}${PRM_PATH}`,
+    prmRoot: `${PUBLIC_ORIGIN}${PRM_ROOT}`,
     issuer: AUTHORIZATION_SERVER,
     issuerPath: new URL(AUTHORIZATION_SERVER).pathname.replace(/\/+$/, ""),
     registration: `${DEFAULT_BASE}/oauth2/register`,
@@ -366,7 +380,9 @@ async function stagingCloud(t, options) {
   mock.state.urls = {
     origin: STAGING_CLOUD,
     resource: `${STAGING_ORIGIN}/mcp`,
+    rootResource: STAGING_ORIGIN,
     prm: `${STAGING_ORIGIN}${PRM_PATH}`,
+    prmRoot: `${STAGING_ORIGIN}${PRM_ROOT}`,
     issuer: STAGING_CLOUD,
     issuerPath: new URL(STAGING_CLOUD).pathname.replace(/\/+$/, ""),
     registration: `${STAGING_CLOUD}/oauth2/register`,
@@ -391,10 +407,15 @@ test("no tokens: discovery, the 401 challenge and registration pass, the signed-
   const mock = await production(t);
   const { code, status, out } = await smoke(mock);
   assert.strictEqual(code, 0, out);
-  for (const name of ["prm", "prm-root", "prm-same", "as-metadata", "as-metadata-root", "healthz", "mcp-get-401", "mcp-post-401", "dcr"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+  for (const name of ["prm", "prm-root", "prm-same", "as-metadata", "as-metadata-root", "healthz", "mcp-get-401", "mcp-post-401", "mcp-get-401-root", "mcp-post-401-root", "dcr"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
   for (const name of ["dcr-cleanup", "mcp-token", "cloud-token", "wrong-audience"]) assert.strictEqual(status[name], "skip", `${name}\n${out}`);
-  assert.match(out, /PASS prm: GET \/\.well-known\/oauth-protected-resource\/mcp 200 resource=https:\/\/mcp\.blowhorn\.ai\/mcp/);
+  assert.match(out, /PASS prm: GET \/\.well-known\/oauth-protected-resource\/mcp 200 resource=https:\/\/mcp\.blowhorn\.ai\/mcp /);
+  assert.match(out, /PASS prm-root: GET \/\.well-known\/oauth-protected-resource 200 resource=https:\/\/mcp\.blowhorn\.ai /);
+  assert.match(out, /PASS prm-same: \/\.well-known\/oauth-protected-resource\/mcp and \/\.well-known\/oauth-protected-resource differ only in resource/);
   assert.match(out, /PASS mcp-post-401: POST \/mcp initialize 401 WWW-Authenticate: Bearer resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource\/mcp"/);
+  assert.match(out, /PASS mcp-get-401-root: GET \/ 401 WWW-Authenticate: Bearer resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource"\n/);
+  assert.match(out, /PASS mcp-post-401-root: POST \/ initialize 401 WWW-Authenticate: Bearer resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource"\n/);
+  assert.ok(mock.seen.some((s) => s.method === "POST" && s.path === "/"), "the root was probed");
   assert.match(out, /PASS dcr: POST https:\/\/cloud\.blowhorn\.ai\/oauth2\/register 201 client_id=client-1 token_endpoint_auth_method=none/);
   assert.match(out, /RFC 7592 delete is not available; client "blowhorn-mcp-hosted-smoke 2026-11-12T17:00:00\.000Z"/);
   for (const n of [...ENV_NAMES.mcpToken, ...ENV_NAMES.cloudToken, ...ENV_NAMES.wrongAudToken]) assert.ok(out.includes(n), `names ${n}`);
@@ -429,6 +450,35 @@ test("a live check that fails exits 1: wrong metadata resource, and an open /mcp
   assert.strictEqual(open.code, 1);
   assert.match(open.out, /FAIL mcp-get-401: GET \/mcp 200 WWW-Authenticate: \(none\) \(expected 401; /);
   assert.strictEqual(open.status["mcp-post-401"], "fail");
+});
+
+test("the root checks fail on their own: the /mcp document at the root, a root challenge naming the /mcp metadata, an open root", async (t) => {
+  // The pre-root Worker answered the /mcp document at both metadata paths.
+  const oldDoc = await smoke(await production(t, { prmRoot: { resource: `${PUBLIC_ORIGIN}/mcp` } }));
+  assert.strictEqual(oldDoc.code, 1, oldDoc.out);
+  assert.strictEqual(oldDoc.status.prm, "pass");
+  assert.strictEqual(oldDoc.status["prm-root"], "fail");
+  assert.match(oldDoc.out, /FAIL prm-root: .*resource https:\/\/mcp\.blowhorn\.ai\/mcp is not https:\/\/mcp\.blowhorn\.ai[;)]/);
+  assert.ok(!("prm-same" in oldDoc.status), "prm-same needs both documents valid");
+
+  const slash = await smoke(await production(t, { prmRoot: { resource: `${PUBLIC_ORIGIN}/` } }));
+  assert.strictEqual(slash.status["prm-root"], "fail", "a trailing slash is not the root resource");
+
+  const drift = await smoke(await production(t, { prmRoot: { scopes_supported: ["openid"] } }));
+  assert.strictEqual(drift.status["prm-root"], "pass", drift.out);
+  assert.strictEqual(drift.status["prm-same"], "fail", drift.out);
+  assert.match(drift.out, /FAIL prm-same: \/\.well-known\/oauth-protected-resource\/mcp and \/\.well-known\/oauth-protected-resource differ in more than resource/);
+
+  const wrongMeta = await smoke(await production(t, { rootChallenge: `Bearer resource_metadata="${PUBLIC_ORIGIN}${PRM_PATH}"` }));
+  assert.strictEqual(wrongMeta.code, 1);
+  assert.strictEqual(wrongMeta.status["mcp-post-401"], "pass");
+  assert.match(wrongMeta.out, /FAIL mcp-get-401-root: GET \/ 401 .*lacks resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource"/);
+  assert.strictEqual(wrongMeta.status["mcp-post-401-root"], "fail");
+
+  const open = await smoke(await production(t, { rootOpen: true }));
+  assert.strictEqual(open.code, 1);
+  assert.strictEqual(open.status["mcp-get-401"], "pass");
+  assert.match(open.out, /FAIL mcp-post-401-root: POST \/ initialize 200 WWW-Authenticate: \(none\) \(expected 401; /);
 });
 
 test("authorization server metadata: the RFC 8414 origin-root URL passes, and its issuer must be the one the metadata named", async (t) => {
@@ -621,16 +671,18 @@ test("registration secrets are never printed, and RFC 7592 cleanup runs when the
 test("CLI: --base points every check at that origin, follows the issuer its metadata names, and exits by the results", async (t) => {
   const mock = await mockOrigin(t);
   const origin = mock.origin;
-  mock.state.urls = { origin, resource: `${origin}/mcp`, prm: `${origin}${PRM_PATH}`, issuer: `${origin}/auth`, issuerPath: "/auth", registration: `${origin}/oauth2/register` };
+  mock.state.urls = { origin, resource: `${origin}/mcp`, rootResource: origin, prm: `${origin}${PRM_PATH}`, prmRoot: `${origin}${PRM_ROOT}`, issuer: `${origin}/auth`, issuerPath: "/auth", registration: `${origin}/oauth2/register` };
   const env = { ...process.env, ...NO_TOKENS };
   const ok = await promisify(execFile)(process.execPath, [SCRIPT, "--base", origin], { env });
   assert.match(ok.stdout, new RegExp(`PASS as-metadata: GET ${origin}/\\.well-known/oauth-authorization-server/auth 200`));
-  assert.match(ok.stdout, /^OK: 9 pass, 0 fail, 5 skip$/m);
+  assert.match(ok.stdout, new RegExp(`PASS prm-root: GET /\\.well-known/oauth-protected-resource 200 resource=${origin} `));
+  assert.match(ok.stdout, /^OK: 11 pass, 0 fail, 5 skip$/m);
 
   mock.state.urls.prm = "https://elsewhere.example/prm";
   await assert.rejects(promisify(execFile)(process.execPath, [SCRIPT, "--base", origin], { env }), (err) => {
     assert.strictEqual(err.code, 1);
     assert.match(err.stdout, /FAIL mcp-post-401: .*lacks resource_metadata=/);
+    assert.match(err.stdout, /PASS mcp-post-401-root: /, "the root challenge is judged on its own");
     return true;
   });
   assert.ok(mock.seen.every((s) => s.ua === USER_AGENT));
@@ -693,14 +745,21 @@ test("test account verified: authorization code + PKCE through login and a plain
   const mock = await production(t, { consent: "form" });
   const { code, status, out } = await smoke(mock, { ...ACCOUNT, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
   assert.strictEqual(code, 0, out);
-  for (const name of ["user-login", "user-consent", "user-authorize", "user-token", "user-token-initialize", "user-token-tools-list", "user-token-tools-call", "wrong-audience"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+  for (const name of ["user-login", "user-consent", "user-authorize", "user-token", "user-token-initialize", "user-token-tools-list", "user-token-tools-call", "user-token-root", "user-token-root-initialize", "user-token-root-tools-list", "wrong-audience"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
   assert.ok(!("invalid-target" in status), `production must not grow an invalid-target check\n${out}`);
   assert.match(out, /PASS user-token-initialize: initialize 200 protocolVersion=2025-11-25/);
   assert.match(out, new RegExp(`PASS user-token-tools-list: tools/list 200 tools=${EXPECTED_TOOLS.join(",")}`));
   assert.match(out, /PASS user-token: POST https:\/\/cloud\.blowhorn\.ai\/oauth2\/token 200 token_type="bearer" expires_in=3600 scope="openid offline_access"/);
+  // The root pass: its own mint, then initialize and the same exact catalog on "/".
+  assert.match(out, /PASS user-token-root: resource https:\/\/mcp\.blowhorn\.ai: POST https:\/\/cloud\.blowhorn\.ai\/oauth2\/token 200/);
+  assert.match(out, /PASS user-token-root-initialize: initialize on \/ 200 protocolVersion=2025-11-25/);
+  assert.match(out, new RegExp(`PASS user-token-root-tools-list: tools/list on / 200 tools=${EXPECTED_TOOLS.join(",")} \\(Cloud production`));
+  for (const tail of ["-tools-call", "-write-scope", "-connections-summary", "-media-quota"]) assert.ok(!(`user-token-root${tail}` in status), `the root pass checks only the catalog: ${tail}`);
+  assert.ok(mock.state.paths.includes("POST / root-token"), "the root token went to /");
+  assert.ok(!mock.state.paths.includes("POST /mcp root-token") && !mock.state.paths.includes("POST / user-token"), "each token went only to its own path");
 
   const resources = (mock.state.authorizes ?? [mock.state.authorize]).map((a) => a.get("resource"));
-  assert.deepStrictEqual(resources, ["https://mcp.blowhorn.ai/mcp", WRONG_AUDIENCE_RESOURCE]);
+  assert.deepStrictEqual(resources, ["https://mcp.blowhorn.ai/mcp", "https://mcp.blowhorn.ai", WRONG_AUDIENCE_RESOURCE]);
   const a = mock.state.authorizes[0];
   assert.deepStrictEqual(
     { response_type: a.get("response_type"), client_id: a.get("client_id"), redirect_uri: a.get("redirect_uri"), scope: a.get("scope"), resource: a.get("resource"), code_challenge_method: a.get("code_challenge_method") },
@@ -712,7 +771,7 @@ test("test account verified: authorization code + PKCE through login and a plain
   assert.ok(login.cookie.includes(`csrf_token_1=${CSRF_COOKIE}`), "the flow's cookies are forwarded");
   assert.deepStrictEqual(Object.fromEntries(mock.state.consent), { consent_challenge: "consent-1", grant_scope: "openid", submit: "accept" });
   const tokens = mock.state.tokens ?? [mock.state.token];
-  assert.deepStrictEqual(tokens.map((tok) => tok.get("resource")), ["https://mcp.blowhorn.ai/mcp", WRONG_AUDIENCE_RESOURCE]);
+  assert.deepStrictEqual(tokens.map((tok) => tok.get("resource")), ["https://mcp.blowhorn.ai/mcp", "https://mcp.blowhorn.ai", WRONG_AUDIENCE_RESOURCE]);
   const tok = tokens[0];
   assert.deepStrictEqual(
     { grant_type: tok.get("grant_type"), code: tok.get("code"), client_id: tok.get("client_id"), redirect_uri: tok.get("redirect_uri"), resource: tok.get("resource") },
@@ -722,7 +781,17 @@ test("test account verified: authorization code + PKCE through login and a plain
   assert.ok(mock.seen.some((s) => s.authorization === `Bearer ${USER}`), "/mcp saw the obtained token");
   assert.ok(mock.seen.some((s) => s.authorization === `Bearer ${WRONG}`), "/mcp saw the wrong-audience token");
   assert.ok(mock.seen.every((s) => s.ua === USER_AGENT));
-  for (const secret of [PASSWORD, CSRF, CSRF_COOKIE, SESSION, CODE, USER, REFRESH, WRONG, tok.get("code_verifier")]) assert.ok(!out.includes(secret), `no secret in the output: ${secret.slice(0, 8)}`);
+  for (const secret of [PASSWORD, CSRF, CSRF_COOKIE, SESSION, CODE, USER, ROOT_USER, REFRESH, WRONG, ...tokens.map((x) => x.get("code_verifier"))]) assert.ok(!out.includes(secret), `no secret in the output: ${secret.slice(0, 8)}`);
+});
+
+test("test account: a root mint the authorization server refuses fails user-token-root, and the /mcp checks and wrong-audience still run", async (t) => {
+  const mock = await production(t, { consent: "form", refuseRoot: true });
+  const { code, status, out } = await smoke(mock, { ...ACCOUNT, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
+  assert.strictEqual(code, 1, out);
+  assert.strictEqual(status["user-token-root"], "fail", out);
+  assert.match(out, /FAIL user-token-root: resource https:\/\/mcp\.blowhorn\.ai: user-token fail: POST https:\/\/cloud\.blowhorn\.ai\/oauth2\/token 400 .*error=invalid_target/);
+  assert.ok(!("user-token-root-initialize" in status), "no root token, no root checks");
+  for (const name of ["user-token", "user-token-initialize", "user-token-tools-list", "wrong-audience"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
 });
 
 test("test account against Cloud's consent-request API: the widget page is accepted with the binding cookie, then initialize and the tools, no secret printed", async (t) => {
@@ -788,14 +857,19 @@ test("staging Cloud: BLOWHORN_MCP_TEST_PASSWORD_STAGING signs in at staging-clou
   const mock = await stagingCloud(t, { consent: "form" });
   const { code, status, out } = await smoke(mock, { ...STAGING_ACCOUNT, SMOKE_HOSTED_BASE: STAGING_ORIGIN, SMOKE_HOSTED_ORGANIZATION_ID: "org-1" });
   assert.strictEqual(code, 0, out);
-  for (const name of ["user-login", "user-consent", "user-authorize", "user-token", "user-token-initialize", "user-token-tools-list", "user-token-tools-call", "invalid-target", "wrong-audience"]) {
+  for (const name of ["user-login", "user-consent", "user-authorize", "user-token", "user-token-initialize", "user-token-tools-list", "user-token-tools-call", "user-token-root", "user-token-root-initialize", "user-token-root-tools-list", "invalid-target", "wrong-audience"]) {
     assert.strictEqual(status[name], "pass", `${name}\n${out}`);
   }
   assert.match(out, /PASS user-token: POST https:\/\/staging-cloud\.layer5\.io\/oauth2\/token 200 token_type="bearer"/);
+  assert.match(out, /PASS user-token-root: resource https:\/\/mcp-staging\.blowhorn\.ai: POST https:\/\/staging-cloud\.layer5\.io\/oauth2\/token 200/);
+  assert.match(out, /PASS user-token-root-tools-list: tools\/list on \/ 200 .*\(Cloud staging /);
+  assert.match(out, /PASS prm-root: GET \/\.well-known\/oauth-protected-resource 200 resource=https:\/\/mcp-staging\.blowhorn\.ai /);
+  assert.match(out, /PASS mcp-post-401-root: POST \/ initialize 401 WWW-Authenticate: Bearer resource_metadata="https:\/\/mcp-staging\.blowhorn\.ai\/\.well-known\/oauth-protected-resource"\n/);
   assert.match(out, /PASS invalid-target: authorization server refused https:\/\/cloud\.blowhorn\.ai\/mcp with invalid_target/);
   assert.match(out, /PASS wrong-audience: POST \/mcp initialize 401 WWW-Authenticate: Bearer error="invalid_token"/);
   const resources = (mock.state.authorizes ?? []).map((a) => a.get("resource"));
-  assert.deepStrictEqual(resources, [`${STAGING_ORIGIN}/mcp`, WRONG_AUDIENCE_RESOURCE, `${STAGING_CLOUD}/mcp`]);
+  assert.deepStrictEqual(resources, [`${STAGING_ORIGIN}/mcp`, STAGING_ORIGIN, WRONG_AUDIENCE_RESOURCE, `${STAGING_CLOUD}/mcp`]);
+  assert.ok(mock.state.paths.includes("POST / root-token"), "the staging root token went to /");
   assert.ok(mock.seen.some((s) => s.authorization === `Bearer ${WRONG}`), "/mcp saw the staging wrong-audience token");
   const login = mock.state.login;
   assert.deepStrictEqual(Object.fromEntries(login.form), { identifier: EMAIL, password: STAGING_PASSWORD, method: "password", csrf_token: CSRF });

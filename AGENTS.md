@@ -26,22 +26,26 @@ Notes for coding agents working in this repo.
   repo's blowhorn-axi launcher through a submodule. Add, never change.
 - **`schemas/vendor/`** stays byte for byte; refresh it only with
   `make schemas-refresh`.
-- **`hosted/`** is the permanent public MCP edge for
+- **`hosted/`** is the permanent public MCP edge at
+  `https://mcp.blowhorn.ai` (the root, the public MCP URL) and its alias
   `https://mcp.blowhorn.ai/mcp`, a transport proxy to Cloud's `/mcp`, a
-  Cloudflare Worker with its own package. The Worker and Cloud's
-  `/mcp` are ONE protected resource, `https://mcp.blowhorn.ai/mcp`: the
-  Worker carries MCP requests to Cloud's `/mcp` and the answers back.
-  An unauthenticated GET /mcp (no usable Bearer token) is answered here
-  with the 401 challenge and is not forwarded. Cloud owns the canonical
-  resource, token validation, the protected resource metadata, the
-  authorization server, the tokens and the tools.
+  Cloudflare Worker with its own package. `/` and `/mcp` behave the same and
+  both go to Cloud's `/mcp`; each is its own protected resource
+  (`https://mcp.blowhorn.ai` and `https://mcp.blowhorn.ai/mcp`), with its own
+  RFC 9728 document and its own 401 `resource_metadata`. The Worker carries
+  MCP requests to Cloud's `/mcp` and the answers back.
+  An unauthenticated GET on `/` or `/mcp` (no usable Bearer token) is answered here
+  with the 401 challenge and is not forwarded. Cloud owns token validation
+  (it accepts both resources as audiences), the authorization server, the
+  tokens and the tools.
   Never make the Worker an MCP server, an authorization server, a token
   validator or a REST gateway, and never forward a token to a REST API. The
   upstream URL is a constant, never built from the inbound request; only the
   header allowlists in `hosted/src/proxy.js` plus the gateway's own
-  `User-Agent` and `X-Forwarded-Mcp-Resource` (always the public resource)
-  cross the Worker (no cookie, forwarded host or client identity); redirects
-  are never followed; answers stream. Keep the Origin policy on `/mcp` and both rate limits. The vendored
+  `User-Agent` and `X-Forwarded-Mcp-Resource` (always the public resource of
+  the path used) cross the Worker (no cookie, forwarded host or client
+  identity); redirects are never followed; answers stream. Keep the Origin
+  policy on `/` and `/mcp` and both rate limits. The vendored
   schema (`hosted/schemas/vendor/`) stays byte for byte; refresh it only with
   `make hosted-schemas-refresh`. Deploy is automatic on merge to master, so
   the "Cloud contract" list in `hosted/README.md` must be verified against
