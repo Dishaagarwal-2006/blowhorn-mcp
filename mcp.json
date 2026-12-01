@@ -3,7 +3,7 @@
   "mcpServers": {
     "blowhorn": {
       "type": "streamable-http",
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     }
   }
 }

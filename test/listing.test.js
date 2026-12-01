@@ -53,7 +53,7 @@ test("server.json: title and remotes come from the listing, and remotes validate
   const server = read("server.json");
   assert.strictEqual(server.title, LISTING.title);
   assert.deepStrictEqual(server.remotes, LISTING.remotes);
-  assert.deepStrictEqual(server.remotes, [{ type: "streamable-http", url: "https://mcp.blowhorn.ai/mcp" }]);
+  assert.deepStrictEqual(server.remotes, [{ type: "streamable-http", url: "https://mcp.blowhorn.ai" }]);
   assert.deepStrictEqual(validateDoc(server, "server.json"), []);
   const bad = validateDoc({ ...server, remotes: [{ type: "streamable-http" }] }, "server.json");
   assert.ok(bad.length, "a remote without a url must fail");
@@ -74,7 +74,7 @@ test("Claude Code plugin: .mcp.json connects to the hosted server", () => {
   const doc = read(".mcp.json");
   assert.strictEqual(doc.$schema, undefined);
   const server = doc.mcpServers.blowhorn;
-  assert.deepStrictEqual(server, { type: "http", url: "https://mcp.blowhorn.ai/mcp" });
+  assert.deepStrictEqual(server, { type: "http", url: "https://mcp.blowhorn.ai" });
 });
 
 test("Claude Code marketplace: plugin blowhorn sourced from this repo's root, named like the plugin manifest", () => {
@@ -89,7 +89,7 @@ test("Cursor plugin: .cursor-plugin/mcp.json connects to the hosted server and n
   const doc = read(".cursor-plugin/mcp.json");
   assert.strictEqual(doc.$schema, undefined);
   const server = doc.mcpServers.blowhorn;
-  assert.deepStrictEqual(server, { url: "https://mcp.blowhorn.ai/mcp" });
+  assert.deepStrictEqual(server, { url: "https://mcp.blowhorn.ai" });
   const raw = JSON.stringify(doc);
   assert.ok(!raw.includes("${HOME}"), raw);
   assert.ok(!raw.includes("${userHome}"), raw);
@@ -102,7 +102,7 @@ test("Agent Plugins mcp.json connects to the hosted server over streamable HTTP"
   const doc = read("mcp.json");
   assert.strictEqual(doc.$schema, "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json");
   const server = doc.mcpServers.blowhorn;
-  assert.deepStrictEqual(server, { type: "streamable-http", url: "https://mcp.blowhorn.ai/mcp" });
+  assert.deepStrictEqual(server, { type: "streamable-http", url: "https://mcp.blowhorn.ai" });
   const raw = JSON.stringify(server);
   assert.ok(!raw.includes("${userHome}"), raw);
   assert.ok(!raw.includes("${HOME}"), raw);
@@ -154,7 +154,7 @@ test("Cursor plugin: the manifest points at the Cursor-only mcp.json, never at m
   assert.notStrictEqual(file, "mcp.json");
   assert.notStrictEqual(file, ".mcp.json");
   const server = read(file).mcpServers.blowhorn;
-  assert.strictEqual(server.url, "https://mcp.blowhorn.ai/mcp");
+  assert.strictEqual(server.url, "https://mcp.blowhorn.ai");
   assert.strictEqual(server.command, undefined);
 });
 
@@ -169,13 +169,13 @@ test("Cursor plugin: author is the maintainer, logo is the official PNG, other m
 
 test("Cursor plugin: mcp.json is a bare remote URL with no auth, headers or variables", () => {
   const raw = fs.readFileSync(path.join(ROOT, ".cursor-plugin/mcp.json"), "utf8");
-  assert.deepStrictEqual(JSON.parse(raw).mcpServers.blowhorn, { url: "https://mcp.blowhorn.ai/mcp" });
+  assert.deepStrictEqual(JSON.parse(raw).mcpServers.blowhorn, { url: "https://mcp.blowhorn.ai" });
   for (const bad of ["Authorization", "API_KEY", "headers", "env", "${"]) assert.ok(!raw.includes(bad), bad);
 });
 
 test("Gemini extension connects to the hosted server and starts no local launcher", () => {
   const server = read("gemini-extension.json").mcpServers.blowhorn;
-  assert.deepStrictEqual(server, { url: "https://mcp.blowhorn.ai/mcp" });
+  assert.deepStrictEqual(server, { url: "https://mcp.blowhorn.ai" });
 });
 
 test("plugin and listing logo paths exist", () => {

@@ -3,7 +3,7 @@
 These steps are for an agent (or a person) setting up Blowhorn's MCP server
 in Cline. Each step has a check; do not go on until it passes.
 
-Connect Cline to the hosted server at `https://mcp.blowhorn.ai/mcp`. Sign in
+Connect Cline to the hosted server at `https://mcp.blowhorn.ai`. Sign in
 with a Blowhorn account through OAuth when Cline asks. There is no key to
 copy and no program to start.
 
@@ -17,14 +17,14 @@ keeping any servers already there:
 {
   "mcpServers": {
     "blowhorn": {
-      "url": "https://mcp.blowhorn.ai/mcp",
+      "url": "https://mcp.blowhorn.ai",
       "disabled": false
     }
   }
 }
 ```
 
-The URL is exactly `https://mcp.blowhorn.ai/mcp`. Do not add an `env` entry
+The URL is `https://mcp.blowhorn.ai`. `https://mcp.blowhorn.ai/mcp` still works. Do not add an `env` entry
 for a password or token: Blowhorn needs none, and tool results never carry
 secrets.
 
@@ -89,7 +89,7 @@ or post. The limits and every error code, `meshery_cloud-3870` to
 
 ## If it does not connect
 
-- Check the URL in `cline_mcp_settings.json` is `https://mcp.blowhorn.ai/mcp`.
+- Check the URL in `cline_mcp_settings.json` is `https://mcp.blowhorn.ai`.
 - Finish the sign-in Cline opened. A password does not go in the config.
 - Look at the `blowhorn` server's error in Cline's MCP Servers view.
 - Setup guide: <https://blowhorn.ai/docs/how-to/set-up/connect-mcp-client/>

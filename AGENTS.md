@@ -82,5 +82,5 @@ Notes for coding agents working in this repo.
   never grep source code.
 - **Project MCP server**: the repo root is the Claude Code plugin root, so
   Claude Code in this repo offers a project `blowhorn` MCP server from
-  `.mcp.json`. It is the hosted server at `https://mcp.blowhorn.ai/mcp`.
+  `.mcp.json`. It is the hosted server at `https://mcp.blowhorn.ai`.
   Sign in with OAuth when the client asks.

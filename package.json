@@ -1,7 +1,7 @@
 {
   "name": "blowhorn-mcp",
   "version": "1.3.0",
-  "description": "Connect to Blowhorn's hosted MCP server at https://mcp.blowhorn.ai/mcp and sign in with OAuth.",
+  "description": "Connect to Blowhorn's hosted MCP server at https://mcp.blowhorn.ai and sign in with OAuth.",
   "keywords": [
     "blowhorn",
     "mcp",

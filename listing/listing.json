@@ -4,7 +4,7 @@
   "title": "Blowhorn - AI Native Social Media Management",
   "registryDescription": "Social media and marketing management: LinkedIn, X, Reddit, Bluesky, Threads, TikTok, YouTube, more",
   "shortDescription": "Not a bot. It's you. Social media and marketing management that grows replies, comments and real conversation, and posts, reposts and amplifies, on LinkedIn, X (Twitter), Reddit, Bluesky, Threads, Mastodon, Facebook, Instagram, TikTok, YouTube, Discord, Slack, GitHub and Hacker News.",
-  "longDescription": "Not a bot. It's you. Blowhorn is social media and marketing management for founders, DevRel, marketing managers, agencies and enterprises who need to be seen and heard wherever their audience is: LinkedIn, X (Twitter), Reddit, Bluesky, Threads, Mastodon, Facebook, Instagram, TikTok, YouTube, Pinterest, Snapchat, Tumblr, Slack, Discord, Telegram, WhatsApp, GitHub, Hacker News, Product Hunt, Dev.to, Hashnode, Medium and Substack.\n\nPosting is only the start. What platforms care about most is engagement: replies, comments, real conversation and time spent with a post, early. Blowhorn puts its effort there. It helps you start and keep up conversations - replying, commenting and joining the discussion - as well as posting, reposting and amplifying what you and your team share. Teammates who opt in join in as themselves, so the conversation around a launch comes from real people, not a bot farm.\n\nYour voice, at full volume. Blowhorn acts through your own profiles, on your own computers, at a human pace, under rules of engagement you set per platform, per profile and per activity. One shared calendar keeps every profile, brand and client in one place, with one picture of results.\n\nYou, everywhere you need to be, with your AI agent alongside. Connect the agent to the hosted server at https://mcp.blowhorn.ai/mcp. You sign in with your Blowhorn account through OAuth, and clients register themselves, so there are no keys to copy. The hosted server lists 14 tools. Ten read your connected profiles, activity, content, schedules, platform sessions and uploaded media, from wherever the agent runs. Four write and need the content:write scope: insertContentItem and updateContentItem only queue content for human approval, and createMediaAsset and completeMediaAsset upload an image or video through your Google Drive. None approve or publish; updateContentItem requires expectedFingerprint. Results never include secrets.",
+  "longDescription": "Not a bot. It's you. Blowhorn is social media and marketing management for founders, DevRel, marketing managers, agencies and enterprises who need to be seen and heard wherever their audience is: LinkedIn, X (Twitter), Reddit, Bluesky, Threads, Mastodon, Facebook, Instagram, TikTok, YouTube, Pinterest, Snapchat, Tumblr, Slack, Discord, Telegram, WhatsApp, GitHub, Hacker News, Product Hunt, Dev.to, Hashnode, Medium and Substack.\n\nPosting is only the start. What platforms care about most is engagement: replies, comments, real conversation and time spent with a post, early. Blowhorn puts its effort there. It helps you start and keep up conversations - replying, commenting and joining the discussion - as well as posting, reposting and amplifying what you and your team share. Teammates who opt in join in as themselves, so the conversation around a launch comes from real people, not a bot farm.\n\nYour voice, at full volume. Blowhorn acts through your own profiles, on your own computers, at a human pace, under rules of engagement you set per platform, per profile and per activity. One shared calendar keeps every profile, brand and client in one place, with one picture of results.\n\nYou, everywhere you need to be, with your AI agent alongside. Connect the agent to the hosted server at https://mcp.blowhorn.ai. You sign in with your Blowhorn account through OAuth, and clients register themselves, so there are no keys to copy. The hosted server lists 14 tools. Ten read your connected profiles, activity, content, schedules, platform sessions and uploaded media, from wherever the agent runs. Four write and need the content:write scope: insertContentItem and updateContentItem only queue content for human approval, and createMediaAsset and completeMediaAsset upload an image or video through your Google Drive. None approve or publish; updateContentItem requires expectedFingerprint. Results never include secrets.",
   "keywords": [
     "social-media-management",
     "social-media-marketing",
@@ -57,23 +57,23 @@
   "commands": {
     "claudePlugin": {
       "type": "http",
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     },
     "cursorPlugin": {
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     },
     "copilotPlugin": {
       "type": "streamable-http",
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     },
     "geminiExtension": {
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     }
   },
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://mcp.blowhorn.ai/mcp"
+      "url": "https://mcp.blowhorn.ai"
     }
   ]
 }
