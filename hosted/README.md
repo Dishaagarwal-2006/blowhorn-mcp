@@ -1,9 +1,8 @@
-# blowhorn-mcp-hosted: interim MCP transport proxy
+# blowhorn-mcp-hosted: the public MCP edge
 
-**This is interim.** `blowhorn-mcp-hosted` is a Cloudflare Worker that stands
-in front of Blowhorn Cloud's `/mcp` endpoint at <https://mcp.blowhorn.ai/mcp>
-until Cloud answers on that origin itself (blowhorn-ai/blowhorn#1509, U3).
-When that ships, this Worker is retired. Clients connect at
+`blowhorn-mcp-hosted` is a Cloudflare Worker, the permanent public MCP edge
+for <https://mcp.blowhorn.ai/mcp>: a transport proxy to Blowhorn Cloud's
+`/mcp` endpoint at <https://cloud.blowhorn.ai/mcp>. Clients connect at
 <https://mcp.blowhorn.ai/mcp>. The npm package elsewhere in this repo is the
 desktop app's launcher, not a server clients should start.
 
@@ -15,7 +14,7 @@ desktop app's launcher, not a server clients should start.
 > asking for `redirect_uris`. End-to-end MCP OAuth client sign-in is still
 > waiting on Cloud accepting tokens whose audience is
 > `https://mcp.blowhorn.ai/mcp` when the Worker forwards them. Bearer
-> Cloud API tokens keep working. See [Before cutover](#before-cutover) and
+> Cloud API tokens keep working. See [Cloud contract](#cloud-contract) and
 > [Tests](#tests). After a release, run `make hosted-smoke` (see
 > [Post-release smoke](#post-release-smoke)).
 
@@ -42,7 +41,7 @@ authorize and no token endpoint.
 
 | Path | Methods | Goes to |
 |------|---------|---------|
-| `/healthz` | GET, HEAD | Answered here, no Cloud call: `{ ok, name, version, interim: true }` |
+| `/healthz` | GET, HEAD | Answered here, no Cloud call: `{ ok, name, version }` |
 | `/mcp` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten). A GET with no usable Bearer token is answered here with the 401 challenge and is not forwarded |
 | `/.well-known/oauth-protected-resource/mcp` | GET, HEAD (OPTIONS answered here) | Answered here (RFC 9728) |
 | `/.well-known/oauth-protected-resource` | GET, HEAD (OPTIONS answered here) | Answered here (same document) |
@@ -74,7 +73,7 @@ What crosses the Worker, both ways, is filtered by an allowlist:
   answers `502` (`blowhorn-mcp-1013`).
 - **Unauthenticated GET.** A `GET /mcp` with no usable Bearer token is answered
   here with `401` and the public `WWW-Authenticate` Bearer challenge
-  (`resource_metadata` for this origin; see [Before cutover](#before-cutover)),
+  (`resource_metadata` for this origin; see [Cloud contract](#cloud-contract)),
   and Cloud is not called. A browser `Accept: text/html` therefore does not
   become a `502` (`blowhorn-mcp-1013`). A GET that carries a usable Bearer
   token, and every POST and DELETE, are still forwarded.
@@ -120,7 +119,7 @@ a redirect.
 
 A client that supports MCP OAuth needs only the URL, `https://mcp.blowhorn.ai/mcp`:
 it follows Cloud's `401` challenge to Cloud's authorization server. This
-works only once Cloud serves the contract in [Before cutover](#before-cutover).
+works only once Cloud serves the contract in [Cloud contract](#cloud-contract).
 
 Clients that send a Cloud API token as a header keep working through the
 same route, if Cloud accepts that token on `/mcp`:
@@ -135,7 +134,7 @@ The Worker treats both identically: it does not look inside the token.
 ### What changes for existing 0.1.x users
 
 0.1.x answered four read-only tools from the Worker and recorded an activity
-event for each call. Those now belong to Cloud, so after cutover:
+event for each call. Those now belong to Cloud, so:
 
 - Tool results, tool errors and the activity events come from Cloud, not from
   `blowhorn-mcp-1000` to `blowhorn-mcp-1009`, which are
@@ -192,7 +191,7 @@ event for each call. Those now belong to Cloud, so after cutover:
 - The Worker still refuses a batch or a non-JSON body that carries a Bearer
   token, bounds the request at 1 MB and keeps both rate limits.
 
-## Before cutover
+## Cloud contract
 
 The Worker is deployed automatically on merge to `master`
 (`.github/workflows/hosted-deploy.yml`). A proxy in front of a Cloud that does
@@ -231,7 +230,7 @@ do not merge this change before.** The Worker does not enforce any of it.
    writes; see `schemas/hosted-mcp-tools.json`) and records the activity event for
    each `tools/call` itself, in the caller's name. This must be proven by a
    Cloud test; the Worker no longer does any of it. If Cloud cannot do it, do
-   not cut over.
+   do not deploy.
 6. **No redirects** from `/mcp` or the metadata, and the whole MCP protocol
    (`initialize`, `notifications/*`, `tools/*`, `ping`, session headers, and
    any stream Cloud serves) handled on `/mcp`.
@@ -247,7 +246,7 @@ do not merge this change before.** The Worker does not enforce any of it.
    allowlist and address limit. Closing that (a secret header checked at
    Cloud's edge, or mTLS) is a follow-up, not part of the OAuth argument.
 
-After cutover, also: the deploy workflow's smoke test only checks `401` on an
+Also: the deploy workflow's smoke test only checks `401` on an
 unauthenticated `/mcp`. The fuller check, `resource_metadata=` in
 `WWW-Authenticate`, `resource` in the metadata, registration and, with a
 token, the signed-in path, is the opt-in `make hosted-smoke`
@@ -505,13 +504,13 @@ which resolves `cloudflare:workers` to the DurableObject stub in
 
 **`test/oauth-contract.test.js` is a fake-upstream contract test.** Its Cloud is
 a small fake (`test/support/harness.js`) that implements the contract in
-[Before cutover](#before-cutover). It is **not** Blowhorn Cloud, not
+[Cloud contract](#cloud-contract). It is **not** Blowhorn Cloud, not
 Gemini CLI, and not an end-to-end test of anything
 deployed. It shows that the Worker carries what the contract says, and that
 the official SDK completes OAuth through it. It cannot show that Cloud serves
 the contract. The real local-stack run of Cloud and its identity stack is a
 separate gate owned by the Cloud change, and it, plus a person signing in
-with a real client, must pass before any cutover.
+with a real client, must pass before a change to this contract ships.
 
 ## Layout
 

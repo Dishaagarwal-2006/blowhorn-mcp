@@ -17,7 +17,7 @@ REQUIRE_PLAIN_VERSION = @printf '%s' "$(VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[
 ## "os": ["darwin"], which makes npm refuse any install at the root on other
 ## platforms, so the tooling lives in its own private package in tools/.
 ## Ajv and ajv-formats need no lifecycle scripts, so none run.
-## hosted/ is its own package too (the interim transport proxy), so install covers it.
+## hosted/ is its own package too (the transport proxy), so install covers it.
 install: hosted-install
 	npm ci --prefix tools --ignore-scripts --no-audit --no-fund
 
@@ -61,7 +61,7 @@ schemas-refresh:
 	node scripts/schemas-refresh.js
 	$(MAKE) validate
 
-## hosted-install: the interim gateway's packages into hosted/node_modules,
+## hosted-install: the gateway's packages into hosted/node_modules,
 ## wrangler included, at the versions in hosted/package-lock.json.
 ## No lifecycle scripts run. The only ones in the tree are esbuild's and
 ## workerd's postinstall, which check that the locked platform binary package
@@ -119,7 +119,7 @@ hosted-schemas-refresh: hosted/node_modules/@modelcontextprotocol/sdk/package.js
 hosted-require-node:
 	@node hosted/scripts/require-node.js
 
-## hosted-deploy: deploy the production interim transport proxy Worker with the
+## hosted-deploy: deploy the production transport proxy Worker with the
 ## locked wrangler in hosted/node_modules, never a download. It always
 ## reinstalls from hosted/package-lock.json first, so a node_modules left from
 ## before a lock bump never deploys another wrangler. Production only: wrangler

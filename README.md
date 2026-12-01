@@ -314,9 +314,9 @@ they drift.
 | `schemas/vendor/` | Upstream schemas, byte for byte, with `SOURCES.json` | no (`make schemas-refresh`) |
 | `scripts/` | generate, validate, check and schemas-refresh | no |
 | `tools/` | Dev tooling package (Ajv), apart from the published package | no |
-| `hosted/` | An interim MCP transport proxy to Cloud's `/mcp`, its own package; see [hosted/README.md](hosted/README.md) | no |
+| `hosted/` | The public MCP edge, a transport proxy to Cloud's `/mcp`, its own package; see [hosted/README.md](hosted/README.md) | no |
 
-The hosted/ folder holds an interim transport proxy for the hosted server's `/mcp`; see [hosted/README.md](hosted/README.md).
+The hosted/ folder holds the public MCP edge, a transport proxy for the hosted server's `/mcp`; see [hosted/README.md](hosted/README.md).
 
 ## Development
 

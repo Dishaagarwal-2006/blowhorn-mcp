@@ -5,6 +5,10 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- The hosted gateway (`hosted/`, blowhorn-mcp-hosted) is permanent, the
+  public MCP edge for `https://mcp.blowhorn.ai/mcp`, not an interim proxy to
+  retire. Its `/healthz` no longer reports `interim: true`; it answers
+  `{ ok, name, version }`. Nothing else changes.
 - Hosted smoke: `getConnections` pages are held to a contract, a
   `statusSummary` counted over the same filtered set as `connections` and
   `totalCount` when `kind`, `status` or `type` is set (blowhorn-mcp#70). A
