@@ -260,7 +260,7 @@ Worker does not enforce any of it.
    resource is refused on `/mcp`. The Worker forwards the Bearer header
    unchanged.
 5. **Legacy Cloud API tokens.** `/mcp` accepts them, serves the same
-   tools (the seven reads and, from the U6 floor, the two approval-gated
+   tools (the seven reads and, from the U6 floor, the two content
    writes, then from the media floor the three media reads and the two media
    writes; see `schemas/hosted-mcp-tools.json`) and records the activity event for
    each `tools/call` itself, in the caller's name. This must be proven by a

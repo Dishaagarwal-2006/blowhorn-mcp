@@ -15,10 +15,12 @@ The hosted server lists 14 tools at Cloud 1.0.405 and later. Ten read:
 review your connected profiles, your activity, your content, your schedules,
 where each social account is signed in and your uploaded media. Four write,
 and need the `content:write` scope: `insertContentItem` and
-`updateContentItem` only queue content for human approval (`approved=false`,
-a pending request), and `createMediaAsset` and `completeMediaAsset` upload an
-image or video (see [Upload images and video](#upload-images-and-video)).
-None of them approve or publish. Tool results never carry secrets.
+`updateContentItem` save content, which then goes out on your own schedule
+from the Blowhorn desktop app, and `createMediaAsset` and `completeMediaAsset`
+upload an image or video (see [Upload images and video](#upload-images-and-video)).
+None of them publish directly, approve or run a schedule. If your
+organization's plan includes approval before publishing, a written item waits
+for a person to approve it. Tool results never carry secrets.
 
 Reference: <https://blowhorn.ai/docs/reference/mcp-server/>.
 Setup notes: <https://blowhorn.ai/docs/how-to/set-up/connect-mcp-client/>.
@@ -73,17 +75,21 @@ This repo is also a Cursor and Grok Bot plugin (`.cursor-plugin/plugin.json`
 and `.cursor-plugin/mcp.json`). The plugin bundles the hosted MCP server and
 the [Blowhorn skill](skills/blowhorn/SKILL.md).
 
-- **Reads and approval-gated writes.** Ten read tools (`getConnections`,
+- **Reads and guarded writes.** Ten read tools (`getConnections`,
   `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`,
   `getScheduleById`, `getPlatformSessions`, `getMediaAssetQuota`,
   `listMediaAssets` and `getMediaAsset`) review profiles, activity, content,
   schedules, platform sessions and uploaded media. Two write tools
   (`insertContentItem` and `updateContentItem`) need the `content:write`
-  scope and queue content for human approval (`approved=false`, a pending
-  request). Two more (`createMediaAsset` and `completeMediaAsset`) need the
-  same scope and upload an image or video through the person's Google Drive
-  ([how](#upload-images-and-video)). The server cannot approve or publish.
-  `updateContentItem` requires `expectedFingerprint` in its input.
+  scope and save content, which goes out on the person's own schedule from
+  the Blowhorn desktop app (or waits for a person's approval, where the
+  organization's plan includes approval). Two more (`createMediaAsset` and
+  `completeMediaAsset`) need the same scope and upload an image or video
+  through the person's Google Drive ([how](#upload-images-and-video)). The
+  server cannot publish directly, approve or run a schedule. Writes are
+  limited by a daily cap per organization on items created by AI apps
+  (`429`), take idempotency keys, and `updateContentItem` requires
+  `expectedFingerprint` in its input.
 - **`getConnections` counts.** A page carries `connections`, `totalCount` and
   an optional `statusSummary` (connections counted by status). When you set
   `kind`, `status` or `type`, `statusSummary` is counted over the same
@@ -172,7 +178,7 @@ Register the hosted server as a [Remote MCP](https://docs.arcade.dev/en/operate/
 3. Under Advanced settings, choose OAuth2 authorization. Leave Client ID, Client Secret, Authorization URL and Token URL empty so Arcade uses dynamic client registration with PKCE, the same pattern as [Arcade's Atlassian remote MCP guide](https://docs.arcade.dev/en/operate/governance/remote-mcp-servers/atlassian).
 4. Save, complete the Blowhorn OAuth sign-in, then pick the tools in an MCP Gateway.
 
-The hosted reads are `getConnections`, `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById`, `getPlatformSessions`, `getMediaAssetQuota`, `listMediaAssets` and `getMediaAsset`. `insertContentItem` and `updateContentItem` need the `content:write` scope and only queue content for human approval. `createMediaAsset` and `completeMediaAsset` need the same scope and upload a file through the person's Google Drive. This server offers tools only: no prompts, resources or sampling. This is a connection you add in your Arcade project. It is not a public Arcade catalog listing.
+The hosted reads are `getConnections`, `getEvents`, `getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById`, `getPlatformSessions`, `getMediaAssetQuota`, `listMediaAssets` and `getMediaAsset`. `insertContentItem` and `updateContentItem` need the `content:write` scope and save content that goes out on the person's own schedule from the Blowhorn desktop app. `createMediaAsset` and `completeMediaAsset` need the same scope and upload a file through the person's Google Drive. This server offers tools only: no prompts, resources or sampling. This is a connection you add in your Arcade project. It is not a public Arcade catalog listing.
 
 ## Upload images and video
 
@@ -213,8 +219,10 @@ never signs in to Google.
 5. `insertContentItem` or `updateContentItem` with `mediaAssetIds`: at most 20
    distinct `ready` assets of the organization, or the write is `400`
    `meshery_cloud-3879`.
-6. **A human approves.** There is no hosted approve or post tool, and
-   approval stays with a person in the app.
+6. **The item goes out on the person's schedule.** The Blowhorn desktop app
+   posts it; there is no hosted approve or post tool. Where the
+   organization's plan includes approval, a person approves it in the app
+   first.
 
 `updateMediaAsset`, delete, download and the signed content relay are not
 hosted tools: changing retention can shorten it, which acts as a delete, and

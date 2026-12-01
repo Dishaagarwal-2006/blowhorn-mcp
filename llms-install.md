@@ -37,10 +37,12 @@ the hosted server lists 14 tools. Ten read: `getConnections`, `getEvents`,
 `getContentItem`, `listContentItems`, `listSchedules`, `getScheduleById`,
 `getPlatformSessions`, `getMediaAssetQuota`, `listMediaAssets` and
 `getMediaAsset`. Four write, and need the `content:write` scope:
-`insertContentItem` and `updateContentItem` only queue content for human
-approval (`approved=false`, a pending request), and `createMediaAsset` and
-`completeMediaAsset` upload an image or video. None of them approve or
-publish. `updateContentItem` requires `expectedFingerprint`.
+`insertContentItem` and `updateContentItem` save content, which goes out on
+the person's own schedule from the Blowhorn desktop app (or waits for a
+person's approval, where the organization's plan includes approval), and
+`createMediaAsset` and `completeMediaAsset` upload an image or video. None of
+them publish directly, approve or run a schedule. `updateContentItem`
+requires `expectedFingerprint`.
 
 `getConnections` answers a page with `connections`, `totalCount` and an
 optional `statusSummary`. When `kind`, `status` or `type` is set,
@@ -82,8 +84,9 @@ access for them. Then:
 5. Put the asset id in `mediaAssetIds` (at most 20 `ready` assets) of
    `insertContentItem` or `updateContentItem`.
 
-A person still approves the content item; there is no hosted tool to approve
-or post. The limits and every error code, `meshery_cloud-3870` to
+The content item goes out on the person's schedule from the Blowhorn desktop
+app, after a person's approval where the organization's plan includes it;
+there is no hosted tool to approve or post. The limits and every error code, `meshery_cloud-3870` to
 `meshery_cloud-3882`, are in
 [the README](README.md#upload-images-and-video).
 
