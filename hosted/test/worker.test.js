@@ -55,7 +55,8 @@ test("GET /healthz answers without calling Cloud", async (t) => {
   const calls = mockFetch(t, () => assert.fail("Cloud was called"));
   const { res, text } = await call(new Request("https://mcp.blowhorn.ai/healthz"));
   assert.strictEqual(res.status, 200);
-  assert.deepStrictEqual(JSON.parse(text), { ok: true, name: "blowhorn-mcp-hosted", version: VERSION, interim: true });
+  assert.deepStrictEqual(JSON.parse(text), { ok: true, name: "blowhorn-mcp-hosted", version: VERSION });
+  assert.ok(!("interim" in JSON.parse(text)), "healthz reports no interim key");
   assert.strictEqual(calls.length, 0);
   const post = await call(new Request("https://mcp.blowhorn.ai/healthz", { method: "POST" }));
   assert.strictEqual(post.res.status, 405);

@@ -18,8 +18,8 @@
  * behaves like the SDK, or anything about production. The fake in
  * test/support/harness.js is only as good as its reading of the contract.
  * The real local-stack run (authorization server, identity service, Cloud)
- * is a separate gate owned by the Cloud change and must pass before any
- * cutover of this Worker.
+ * is a separate gate owned by the Cloud change and must pass before a
+ * change to this contract ships.
  */
 import test from "node:test";
 import assert from "node:assert";

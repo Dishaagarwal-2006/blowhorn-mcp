@@ -1,6 +1,6 @@
 name: Hosted deploy
 
-# Deploys the interim gateway Worker (hosted/), then smoke-tests it. It starts
+# Deploys the gateway Worker (hosted/), then smoke-tests it. It starts
 # three ways: a push to master that touches hosted/**, a blowhorn-mcp release
 # (publish.yml calls this workflow after a successful publish), and a
 # workflow_dispatch from blowhorn-ai/blowhorn's hosted-mcp-dispatch.yml after a

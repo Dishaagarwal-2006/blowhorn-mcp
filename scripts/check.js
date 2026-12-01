@@ -62,7 +62,7 @@ const RULES = [
 ];
 
 /**
- * hosted/ is the one place that describes the interim gateway, a Cloud
+ * hosted/ is the one place that describes the gateway, a Cloud-facing
  * service, so it is exempt from the rule that forbids naming Cloud's origin
  * hostname. Every other rule still holds there, macOS only included:
  * hosted/ docs may not claim the local server runs on Windows or Linux.

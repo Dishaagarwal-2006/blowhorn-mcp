@@ -26,9 +26,9 @@ Notes for coding agents working in this repo.
   repo's blowhorn-axi launcher through a submodule. Add, never change.
 - **`schemas/vendor/`** stays byte for byte; refresh it only with
   `make schemas-refresh`.
-- **`hosted/`** is an interim MCP transport proxy, a Cloudflare Worker with
-  its own package, until Cloud serves `/mcp` itself
-  (blowhorn-ai/blowhorn#1509, U3); then it is retired. The Worker and Cloud's
+- **`hosted/`** is the permanent public MCP edge for
+  `https://mcp.blowhorn.ai/mcp`, a transport proxy to Cloud's `/mcp`, a
+  Cloudflare Worker with its own package. The Worker and Cloud's
   `/mcp` are ONE protected resource, `https://mcp.blowhorn.ai/mcp`: the
   Worker carries MCP requests to Cloud's `/mcp` and the answers back.
   An unauthenticated GET /mcp (no usable Bearer token) is answered here
@@ -44,7 +44,7 @@ Notes for coding agents working in this repo.
   are never followed; answers stream. Keep the Origin policy on `/mcp` and both rate limits. The vendored
   schema (`hosted/schemas/vendor/`) stays byte for byte; refresh it only with
   `make hosted-schemas-refresh`. Deploy is automatic on merge to master, so
-  the "Before cutover" list in `hosted/README.md` must be verified against
+  the "Cloud contract" list in `hosted/README.md` must be verified against
   Cloud first. The gateway's error codes (`blowhorn-mcp-NNNN`, never
   reused; a retired code stays as a tombstone in `RETIRED`) are data in
   `hosted/errors/mcp.json`, each definition valid against the vendored

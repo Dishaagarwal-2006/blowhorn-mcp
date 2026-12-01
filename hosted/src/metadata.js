@@ -6,12 +6,12 @@
  * Audience / resource note (design vs public edge):
  * internal/design/hosted-mcp-server.md makes Cloud's canonical resource and
  * token audience https://cloud.blowhorn.ai/mcp when clients talk to Cloud
- * directly. This Worker is the interim public edge at
+ * directly. This Worker is the public edge at
  * https://mcp.blowhorn.ai/mcp: the official MCP OAuth client requires the
  * metadata `resource` to match the URL (or origin) it connected to, so the
  * document's `resource` is https://mcp.blowhorn.ai/mcp. The Worker still
  * forwards every Bearer token to Cloud's /mcp unchanged; Cloud must accept
- * that audience on the proxied path (cutover gate in hosted/README.md).
+ * that audience on the proxied path (the Cloud contract in hosted/README.md).
  * authorization_servers always names Cloud's Blowhorn issuer.
  *
  * The document is pinned by hosted/schemas/protected-resource.schema.json and

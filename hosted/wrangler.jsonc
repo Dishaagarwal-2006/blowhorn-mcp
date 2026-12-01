@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// blowhorn-mcp-hosted: the interim MCP transport proxy (see README.md).
+// blowhorn-mcp-hosted: the public MCP edge, a transport proxy to Cloud's /mcp (see README.md).
 // Production is the top level of this file: `wrangler deploy --env ""`
 // (`make hosted-deploy`). No routes block there: the mcp.blowhorn.ai custom
 // domain is attached through the Cloudflare API. env.staging is a second

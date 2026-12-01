@@ -2,7 +2,7 @@
   "name": "blowhorn-mcp-hosted",
   "version": "0.2.0",
   "private": true,
-  "description": "Interim MCP transport proxy for Blowhorn Cloud's /mcp, a Cloudflare Worker. Replaced once Cloud serves mcp.blowhorn.ai itself.",
+  "description": "The public MCP edge at mcp.blowhorn.ai/mcp: a transport proxy to Blowhorn Cloud's /mcp, a Cloudflare Worker.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "src/index.js",

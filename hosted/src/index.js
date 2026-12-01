@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * blowhorn-mcp-hosted: an INTERIM transport proxy for the MCP resource
- * https://mcp.blowhorn.ai/mcp until Blowhorn Cloud answers on that origin
- * itself (blowhorn-ai/blowhorn#1509, U3). Retire this Worker then.
+ * blowhorn-mcp-hosted: the public MCP edge for the resource
+ * https://mcp.blowhorn.ai/mcp, a transport proxy to Blowhorn Cloud's /mcp.
  *
  * This Worker is not an MCP server, not an OAuth authorization server, and
  * not a token gateway: it carries each MCP request to
@@ -285,7 +284,7 @@ export default {
     if (url.pathname === "/healthz") {
       if (request.method !== "GET" && request.method !== "HEAD") return json(405, { error: "method not allowed" }, { Allow: "GET, HEAD" });
       const ok = cloudBase(env) !== null;
-      return json(ok ? 200 : 500, { ok, name: NAME, version: VERSION, interim: true });
+      return json(ok ? 200 : 500, { ok, name: NAME, version: VERSION });
     }
     const route = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : null;
     if (!route) return json(404, { error: "not found" });
