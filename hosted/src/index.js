@@ -8,7 +8,9 @@
  * not a token gateway: it carries each MCP request on "/" or "/mcp" to
  * https://cloud.blowhorn.ai/mcp and the answer back, byte for byte
  * (src/proxy.js), except a GET with no usable Bearer token, which it answers
- * with the 401 challenge and does not forward. The two paths behave the same;
+ * with the 401 challenge and does not forward, unless it is a browser
+ * navigation with no Authorization header, which gets a small HTML landing
+ * page (src/landing.js) instead. The two paths behave the same;
  * each is its own protected resource. Cloud owns token validation (it accepts
  * both resources as audiences) and the tools. The Worker serves one RFC 9728
  * document per path locally (src/metadata.js) pointing at Cloud's Blowhorn
@@ -18,16 +20,17 @@
  *
  * What the Worker itself keeps, because it is the only browser-facing edge
  * and the only flood control in front of Cloud:
- *  - the Origin allowlist on "/" and "/mcp" (public metadata and the OpenAI
- *    apps challenge are the exceptions),
+ *  - the Origin allowlist on "/" and "/mcp" (public metadata, the OpenAI
+ *    apps challenge and the browser landing page are the exceptions),
  *  - the per-address rate limit on every request it would carry, and the
  *    per-caller limit on a tools/call (src/ratelimit.js, one Durable Object,
  *    exported below; a missing binding fails closed),
  *  - a 1 MB request body bound and one JSON-RPC message per POST.
  */
 import { bearerToken } from "./auth.js";
+import { isBrowserNavigation, landingResponse } from "./landing.js";
 import { protectedResourceMetadata, publicChallenge } from "./metadata.js";
-import { BodyTimeoutError, MAX_REQUEST_BYTES, REQUEST_HEADERS, ROUTES, UPSTREAM_MCP_PATH, VERSION, cloudBase, failureResponse, forward, forwardHeaders, readBounded, returnHeaders } from "./proxy.js";
+import { BodyTimeoutError, MAX_REQUEST_BYTES, REQUEST_HEADERS, ROUTES, UPSTREAM_MCP_PATH, VERSION, cloudBase, deployment, failureResponse, forward, forwardHeaders, readBounded, returnHeaders } from "./proxy.js";
 import { MAX_CLASSIFY_BYTES, messageId, orgRequiredBody, orgRequiredResult, parseJson, peek, worthReading } from "./orgrequired.js";
 import { RateLimiter, addressKey, callerKey, refusal, refuses, unavailable } from "./ratelimit.js";
 
@@ -283,6 +286,22 @@ async function openaiChallenge(request, env, route) {
   return new Response(token, { status: 200, headers });
 }
 
+/**
+ * The public landing page for a browser navigation to an MCP path. Public like metadata: no
+ * Origin check (a top-level navigation has none), no Cloud call; it still spends the address limit.
+ */
+async function landing(request, env) {
+  const addressLimit = await refuses(env, "address", addressKey(request.headers.get("CF-Connecting-IP")));
+  if (addressLimit.unavailable) return unavailable();
+  if (addressLimit.refused) {
+    log({ outcome: "rate_limited", limit: "address" });
+    return refusal("address", {}, null, addressLimit.retryAfter);
+  }
+  const d = deployment(env);
+  if (!d) return rpcError(500, -32603, "Gateway misconfigured: CLOUD_API_BASE and PUBLIC_ORIGIN are not a known pair.");
+  return landingResponse(request, d);
+}
+
 export default {
   async fetch(request, env = {}) {
     const url = new URL(request.url);
@@ -295,6 +314,8 @@ export default {
     if (!route) return json(404, { error: "not found" });
     if (route.kind === "metadata") return metadata(request, env, route);
     if (route.kind === "openai-challenge") return openaiChallenge(request, env, route);
+
+    if (route.landing?.includes(request.method) && isBrowserNavigation(request)) return landing(request, env);
 
     const origin = request.headers.get("Origin");
     if (origin !== null && !allowedOrigins(env).includes(origin)) return rpcError(403, -32000, "Forbidden: this Origin is not allowed.");

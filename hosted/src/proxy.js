@@ -68,6 +68,8 @@ export function publicResource(origin, mcpPath) {
 
 const MCP_METHODS = Object.freeze(["POST", "GET", "DELETE"]);
 const METADATA_METHODS = Object.freeze(["GET", "HEAD"]);
+/** The methods a browser navigation may use on an MCP path to get the landing page (src/landing.js). Not carried to Cloud: HEAD stays a 405 for any other request. */
+const LANDING_METHODS = Object.freeze(["GET", "HEAD"]);
 
 /**
  * The only paths the gateway serves. "/" and "/mcp" are both carried to
@@ -76,7 +78,9 @@ const METADATA_METHODS = Object.freeze(["GET", "HEAD"]);
  * answered here, and every path not in it is a 404 from the Worker.
  * `methods` on the MCP routes are the ones carried to Cloud; the Worker
  * answers OPTIONS itself, and src/index.js answers a GET with no usable
- * Bearer token. The metadata routes are public RFC 9728 documents answered
+ * Bearer token. `landing` on the MCP routes lists the methods for which a
+ * browser navigation with no Authorization header gets the HTML landing page
+ * instead (src/landing.js decides what a navigation is). The metadata routes are public RFC 9728 documents answered
  * locally by src/metadata.js (not forwarded), one per MCP path, so a client
  * that starts at https://mcp.blowhorn.ai learns Cloud's Blowhorn issuer and
  * the resource it connected to without depending on Cloud's tenant host
@@ -84,8 +88,8 @@ const METADATA_METHODS = Object.freeze(["GET", "HEAD"]);
  * OPENAI_APPS_CHALLENGE secret (src/index.js); it is not forwarded either.
  */
 export const ROUTES = Object.freeze({
-  "/": Object.freeze({ kind: "mcp", resource: "/", methods: MCP_METHODS }),
-  "/mcp": Object.freeze({ kind: "mcp", resource: "/mcp", methods: MCP_METHODS }),
+  "/": Object.freeze({ kind: "mcp", resource: "/", methods: MCP_METHODS, landing: LANDING_METHODS }),
+  "/mcp": Object.freeze({ kind: "mcp", resource: "/mcp", methods: MCP_METHODS, landing: LANDING_METHODS }),
   "/.well-known/oauth-protected-resource": Object.freeze({ kind: "metadata", resource: "/", methods: METADATA_METHODS }),
   "/.well-known/oauth-protected-resource/mcp": Object.freeze({ kind: "metadata", resource: "/mcp", methods: METADATA_METHODS }),
   "/.well-known/openai-apps-challenge": Object.freeze({ kind: "openai-challenge", methods: METADATA_METHODS }),

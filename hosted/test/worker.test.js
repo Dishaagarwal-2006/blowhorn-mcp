@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import worker, * as main from "../src/index.js";
-import { VERSION } from "../src/proxy.js";
+import { ROUTES, VERSION } from "../src/proxy.js";
 import { ACCEPT, CLOUD, ENV, INIT, MCP, MCP_ORIGIN, PRM, PRM_PATH, ROOT, ROOT_PRM, ROOT_PRM_PATH, fakeCloud, mockFetch } from "./support/harness.js";
 
 const TOKEN = "fake-test-token-0123456789";
@@ -135,7 +135,10 @@ test("the root answers MCP exactly as /mcp: the same status, headers and body fo
     ["POST not JSON", (url) => new Request(url, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: "{" })],
     ["POST too large", (url) => new Request(url, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: "x".repeat(1024 * 1024 + 1) })],
     ["GET token", (url) => new Request(url, { method: "GET", headers: { ...auth, Accept: "text/event-stream" } })],
-    ["GET no token", (url) => new Request(url, { method: "GET", headers: { Accept: "text/html" } })],
+    ["GET no token (browser landing)", (url) => new Request(url, { method: "GET", headers: { Accept: "text/html" } })],
+    ["HEAD browser", (url) => new Request(url, { method: "HEAD", headers: { Accept: "text/html" } })],
+    ["HEAD not a browser", (url) => new Request(url, { method: "HEAD" })],
+    ["GET no token, MCP client", (url) => new Request(url, { method: "GET", headers: { Accept: "text/event-stream" } })],
     ["DELETE", (url) => new Request(url, { method: "DELETE", headers: auth })],
     ["OPTIONS allowed", (url) => new Request(url, { method: "OPTIONS", headers: { Origin: ALLOWED } })],
     ["OPTIONS foreign", (url) => new Request(url, { method: "OPTIONS", headers: { Origin: FOREIGN } })],
@@ -266,15 +269,30 @@ test("the metadata path constants are the RFC 9728 path-inserted forms of the tw
   assert.strictEqual(ROOT_PRM_PATH, "/.well-known/oauth-protected-resource");
 });
 
-test("an unauthenticated GET on / or /mcp is the 401 challenge naming that path's metadata, and never calls Cloud", async (t) => {
+test("an unauthenticated GET from an MCP or JSON client on / or /mcp is the 401 challenge naming that path's metadata, and never calls Cloud", async (t) => {
   const calls = mockFetch(t, () => new Response("from-cloud", { status: 200 }));
   const body = {
     error: "unauthorized",
     error_description: "Bearer token required. Discover the authorization server via the resource_metadata URL in WWW-Authenticate.",
   };
+  const unauthenticated = [
+    undefined,
+    { Accept: "*/*" },
+    { Accept: "application/json" },
+    { Accept: "text/event-stream" },
+    { Accept: ACCEPT },
+    { Accept: "text/html, application/json" },
+    { Accept: "text/html,text/event-stream;q=0.9" },
+    { Accept: "text/html, application/json;q=0.1", "Sec-Fetch-Mode": "navigate" },
+    { "Sec-Fetch-Mode": "cors" },
+    // Any Authorization header, even an unusable one, keeps the 401 path and is never the landing.
+    { Accept: "text/html", Authorization: "Bearer" },
+    { Accept: "text/html", Authorization: "Bearer " },
+    { Accept: "text/html", "Sec-Fetch-Mode": "navigate", Authorization: "Basic abc" },
+  ];
   for (const [url, prm] of [[ROOT, ROOT_PRM], [MCP, PRM]]) {
     const challenge = `Bearer resource_metadata="${prm}"`;
-    for (const headers of [{ Accept: "text/html" }, undefined, { Accept: "text/html", Authorization: "Bearer" }]) {
+    for (const headers of unauthenticated) {
       const at = `${url} ${JSON.stringify(headers)}`;
       const { res, text } = await call(new Request(url, { method: "GET", headers }));
       assert.strictEqual(res.status, 401, at);
@@ -290,9 +308,137 @@ test("an unauthenticated GET on / or /mcp is the 401 challenge naming that path'
     const before = calls.length;
     const authed = await call(new Request(url, { method: "GET", headers: { Accept: "text/html", Authorization: `Bearer ${TOKEN}` } }));
     assert.strictEqual(authed.res.status, 200, url);
+    assert.notStrictEqual(authed.res.headers.get("Content-Security-Policy"), LANDING_CSP, "a Bearer GET is never the landing");
     assert.strictEqual(calls.length, before + 1, `a GET with a usable Bearer token is still forwarded: ${url}`);
     assert.strictEqual(calls.at(-1).url, `${CLOUD}/mcp`);
   }
+});
+
+// Built from parts so this file does not trip the copy check with the words it forbids on the page.
+const BANNED_COPY = new RegExp(["\\u2014", "\\u2013", "\\bmach" + "ine\\b", "hyd" + "ra", "\\bo" + "ry\\b", "Layer5 " + "Cloud", "Win" + "dows", "Lin" + "ux"].join("|"), "i");
+const LANDING_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const STAGING_ENV = Object.freeze({ ...ENV, CLOUD_API_BASE: "https://staging-cloud.layer5.io", PUBLIC_ORIGIN: "https://mcp-staging.blowhorn.ai" });
+const BROWSER = [
+  ["Accept text/html", { Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" }],
+  ["Accept text/html only", { Accept: "text/html" }],
+  ["Sec-Fetch-Mode navigate, no Accept", { "Sec-Fetch-Mode": "navigate" }],
+  ["Sec-Fetch-Mode navigate, Accept */*", { Accept: "*/*", "Sec-Fetch-Mode": "navigate" }],
+  ["navigation with an Origin", { Accept: "text/html", Origin: FOREIGN }],
+];
+
+function assertLandingHeaders(res, at) {
+  assert.strictEqual(res.status, 200, at);
+  assert.strictEqual(res.headers.get("Content-Type"), "text/html; charset=utf-8", at);
+  assert.strictEqual(res.headers.get("Content-Security-Policy"), LANDING_CSP, at);
+  assert.doesNotMatch(res.headers.get("Content-Security-Policy"), /script-src|https?:/, at);
+  assert.match(res.headers.get("Cache-Control"), /^public, max-age=\d{1,3}$/, at);
+  assert.strictEqual(res.headers.get("Vary"), "Accept", at);
+  assert.strictEqual(res.headers.get("WWW-Authenticate"), null, at);
+  assert.strictEqual(res.headers.get("Access-Control-Allow-Origin"), null, at);
+}
+
+test("a browser navigation with no Authorization gets the landing page on / and /mcp, and Cloud is never called", async (t) => {
+  const calls = mockFetch(t, () => assert.fail("Cloud was called"));
+  const pages = new Set();
+  for (const url of [ROOT, MCP]) {
+    for (const [label, headers] of BROWSER) {
+      const at = `${url} ${label}`;
+      const { res, text } = await call(new Request(url, { method: "GET", headers }));
+      assertLandingHeaders(res, at);
+      pages.add(text);
+      assert.match(text, /^<!doctype html>/i, at);
+      assert.match(text, /<meta name="viewport"/, at);
+      assert.match(text, /Blowhorn/, at);
+      assert.match(text, /<svg[^>]*aria-label="Blowhorn app icon"/, at);
+      assert.match(text, /hosted MCP server for AI assistants/, at);
+      assert.match(text, /<pre><code>https:\/\/mcp\.blowhorn\.ai<\/code><\/pre>/, at);
+      assert.match(text, /https:\/\/mcp\.blowhorn\.ai\/mcp works too, as an alias/, at);
+      assert.match(text, /href="https:\/\/blowhorn\.ai\/docs\/how-to\/set-up\/connect-mcp-client\/"/, at);
+      assert.match(text, /href="https:\/\/blowhorn\.ai"/, at);
+      assert.match(text, /href="https:\/\/github\.com\/blowhorn-ai\/blowhorn-mcp"/, at);
+      assert.doesNotMatch(text, /staging/i, at);
+      assert.doesNotMatch(text, /<script|<form|<link|<iframe|src="https?:|@import/i, at);
+      assert.doesNotMatch(text, BANNED_COPY, at);
+    }
+  }
+  assert.strictEqual(pages.size, 1, "/ and /mcp serve the same page");
+  assert.strictEqual(calls.length, 0);
+});
+
+test("the staging deployment serves the same landing page, marked staging, with the staging connector URL", async (t) => {
+  const calls = mockFetch(t, () => assert.fail("Cloud was called"));
+  for (const url of ["https://mcp-staging.blowhorn.ai/", "https://mcp-staging.blowhorn.ai/mcp"]) {
+    const { res, text } = await call(new Request(url, { headers: { Accept: "text/html" } }), STAGING_ENV);
+    assertLandingHeaders(res, url);
+    assert.match(text, /<title>Blowhorn MCP \(staging\)<\/title>/);
+    assert.match(text, /<p class="env-note" role="note"><strong>Staging\.<\/strong>/);
+    assert.match(text, /<pre><code>https:\/\/mcp-staging\.blowhorn\.ai<\/code><\/pre>/);
+    assert.match(text, /https:\/\/mcp-staging\.blowhorn\.ai\/mcp works too, as an alias/);
+    assert.doesNotMatch(text, /<code>https:\/\/mcp\.blowhorn\.ai/, "no production connector URL on the staging page");
+    assert.match(text, /connect-mcp-client\//);
+  }
+  assert.strictEqual(calls.length, 0);
+  // Production is not marked staging.
+  const prod = await call(new Request(ROOT, { headers: { Accept: "text/html" } }));
+  assert.doesNotMatch(prod.text, /staging/i);
+});
+
+test("a browser HEAD is 200 with the GET headers and an empty body; any other HEAD on / or /mcp stays 405", async (t) => {
+  const calls = mockFetch(t, () => assert.fail("Cloud was called"));
+  for (const url of [ROOT, MCP]) {
+    for (const [label, headers] of BROWSER) {
+      const at = `${url} HEAD ${label}`;
+      const get = await call(new Request(url, { method: "GET", headers }));
+      const head = await call(new Request(url, { method: "HEAD", headers }));
+      assertLandingHeaders(head.res, at);
+      assert.strictEqual(head.text, "", at);
+      assert.deepStrictEqual([...head.res.headers], [...get.res.headers], at);
+    }
+    for (const headers of [undefined, { Accept: "application/json" }, { Accept: "text/html", Authorization: "Bearer" }, { Accept: "text/html", Authorization: `Bearer ${TOKEN}` }]) {
+      const { res } = await call(new Request(url, { method: "HEAD", headers }));
+      assert.strictEqual(res.status, 405, `${url} HEAD ${JSON.stringify(headers)}`);
+      assert.strictEqual(res.headers.get("Allow"), "POST, GET, DELETE, OPTIONS");
+    }
+  }
+  assert.strictEqual(calls.length, 0);
+});
+
+test("only GET and HEAD navigations get the landing: POST, DELETE and OPTIONS keep their behavior", async (t) => {
+  const calls = mockFetch(t, () => new Response("{}", { status: 401, headers: { "WWW-Authenticate": 'Bearer resource_metadata="https://cloud.blowhorn.ai/x"' } }));
+  for (const [url, prm] of [[ROOT, ROOT_PRM], [MCP, PRM]]) {
+    const before = calls.length;
+    const post = await call(rpc("initialize", INIT, { Accept: "text/html" }, url));
+    assert.strictEqual(post.res.status, 401, url);
+    assert.strictEqual(post.res.headers.get("WWW-Authenticate"), `Bearer resource_metadata="${prm}"`);
+    assert.strictEqual(post.res.headers.get("Content-Security-Policy"), null);
+    assert.strictEqual(calls.length, before + 1, "an unauthenticated POST is Cloud's to challenge");
+    const del = await call(new Request(url, { method: "DELETE", headers: { Accept: "text/html" } }));
+    assert.strictEqual(del.res.headers.get("Content-Security-Policy"), null);
+    const opts = await call(new Request(url, { method: "OPTIONS", headers: { Accept: "text/html" } }));
+    assert.strictEqual(opts.res.status, 403, "a preflight still needs an allowed Origin");
+  }
+});
+
+test("the landing is declared once, in the route table: exactly the MCP routes, for GET and HEAD", () => {
+  const withLanding = Object.entries(ROUTES).filter(([, r]) => r.landing).map(([path]) => path).sort();
+  assert.deepStrictEqual(withLanding, ["/", "/mcp"]);
+  for (const path of withLanding) {
+    assert.strictEqual(ROUTES[path].kind, "mcp");
+    assert.deepStrictEqual([...ROUTES[path].landing], ["GET", "HEAD"]);
+    assert.ok(!ROUTES[path].methods.includes("HEAD"), "HEAD is not carried to Cloud");
+  }
+});
+
+test("discovery documents and /healthz are unchanged for a browser Accept", async (t) => {
+  mockFetch(t, () => assert.fail("Cloud was called"));
+  for (const url of [ROOT_PRM, PRM]) {
+    const { res, text } = await call(new Request(url, { headers: { Accept: "text/html" } }));
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.headers.get("Content-Type"), "application/json");
+    assert.ok(JSON.parse(text).resource);
+  }
+  const health = await call(new Request("https://mcp.blowhorn.ai/healthz", { headers: { Accept: "text/html" } }));
+  assert.strictEqual(JSON.parse(health.text).ok, true);
 });
 
 test("a Cloud 401 to a POST names the metadata of the path the client used", async (t) => {

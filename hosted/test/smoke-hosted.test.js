@@ -17,6 +17,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_BASE } from "../src/proxy.js";
+import { LANDING_HEADERS, landingPage } from "../src/landing.js";
 import { AUTHORIZATION_SERVER, PRM_PATH, PRM_ROOT, PUBLIC_ORIGIN, protectedResourceMetadata } from "../src/metadata.js";
 import { TOOLS_CONTRACT, WRITE_TOOLS, expectedToolsForCloudVersion } from "../scripts/hosted-tools.js";
 import { toolsContractProblems } from "../scripts/tools-contract.js";
@@ -209,6 +210,16 @@ async function mockOrigin(t, options = {}) {
     // asAppended serves only a non-standard path so the RFC 8414 origin-root fetch 404s.
     const asPath = options.asAppended ? "/.well-known/oauth-authorization-server/mcp" : `/.well-known/oauth-authorization-server${issuerPath}`;
     const asDoc = { issuer: options.asIssuer ?? issuer, authorization_endpoint: options.authorizeAt ?? `${issuer}/oauth2/auth`, token_endpoint: `${issuer}/oauth2/token`, response_types_supported: ["code"], registration_endpoint: registration };
+    // The browser landing page, as the Worker answers a navigation with no Authorization.
+    const isMcpPath = url.pathname === "/" || url.pathname === "/mcp";
+    if (req.method === "GET" && isMcpPath && !req.headers.authorization && /text\/html/.test(req.headers.accept ?? "") && !/application\/json|text\/event-stream/.test(req.headers.accept)) {
+      const origin = state.urls.rootResource;
+      const name = origin === STAGING_ORIGIN ? "staging" : "production";
+      if (options.landing === "missing") return json(401, { error: "unauthorized" }, { "WWW-Authenticate": `Bearer resource_metadata="${state.urls.prmRoot}"` });
+      const page = options.landing === "script" ? landingPage({ name, publicOrigin: origin }).replace("</body>", "<script>1</script></body>") : landingPage({ name: options.landing === "unmarked" ? "production" : name, publicOrigin: options.landing === "wrongurl" ? "https://other.test" : origin });
+      res.writeHead(200, { ...LANDING_HEADERS, ...(options.landing === "nocsp" ? { "Content-Security-Policy": "default-src *" } : {}) });
+      return res.end(page);
+    }
     switch (`${req.method} ${url.pathname}`) {
       case `GET ${issuerPath}/oauth2/auth`: {
         const q = url.searchParams;
@@ -407,7 +418,7 @@ test("no tokens: discovery, the 401 challenge and registration pass, the signed-
   const mock = await production(t);
   const { code, status, out } = await smoke(mock);
   assert.strictEqual(code, 0, out);
-  for (const name of ["prm", "prm-root", "prm-same", "as-metadata", "as-metadata-root", "healthz", "mcp-get-401", "mcp-post-401", "mcp-get-401-root", "mcp-post-401-root", "dcr"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
+  for (const name of ["prm", "prm-root", "prm-same", "as-metadata", "as-metadata-root", "healthz", "mcp-get-401", "mcp-post-401", "mcp-get-401-root", "mcp-post-401-root", "mcp-get-landing", "mcp-get-landing-root", "dcr"]) assert.strictEqual(status[name], "pass", `${name}\n${out}`);
   for (const name of ["dcr-cleanup", "mcp-token", "cloud-token", "wrong-audience"]) assert.strictEqual(status[name], "skip", `${name}\n${out}`);
   assert.match(out, /PASS prm: GET \/\.well-known\/oauth-protected-resource\/mcp 200 resource=https:\/\/mcp\.blowhorn\.ai\/mcp /);
   assert.match(out, /PASS prm-root: GET \/\.well-known\/oauth-protected-resource 200 resource=https:\/\/mcp\.blowhorn\.ai /);
@@ -415,6 +426,8 @@ test("no tokens: discovery, the 401 challenge and registration pass, the signed-
   assert.match(out, /PASS mcp-post-401: POST \/mcp initialize 401 WWW-Authenticate: Bearer resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource\/mcp"/);
   assert.match(out, /PASS mcp-get-401-root: GET \/ 401 WWW-Authenticate: Bearer resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource"\n/);
   assert.match(out, /PASS mcp-post-401-root: POST \/ initialize 401 WWW-Authenticate: Bearer resource_metadata="https:\/\/mcp\.blowhorn\.ai\/\.well-known\/oauth-protected-resource"\n/);
+  assert.match(out, /PASS mcp-get-landing: GET \/mcp \(Accept: text\/html\) 200 text\/html; charset=utf-8\n/);
+  assert.match(out, /PASS mcp-get-landing-root: GET \/ \(Accept: text\/html\) 200 text\/html; charset=utf-8\n/);
   assert.ok(mock.seen.some((s) => s.method === "POST" && s.path === "/"), "the root was probed");
   assert.match(out, /PASS dcr: POST https:\/\/cloud\.blowhorn\.ai\/oauth2\/register 201 client_id=client-1 token_endpoint_auth_method=none/);
   assert.match(out, /RFC 7592 delete is not available; client "blowhorn-mcp-hosted-smoke 2026-11-12T17:00:00\.000Z"/);
@@ -450,6 +463,27 @@ test("a live check that fails exits 1: wrong metadata resource, and an open /mcp
   assert.strictEqual(open.code, 1);
   assert.match(open.out, /FAIL mcp-get-401: GET \/mcp 200 WWW-Authenticate: \(none\) \(expected 401; /);
   assert.strictEqual(open.status["mcp-post-401"], "fail");
+});
+
+test("the landing checks fail on their own: a 401 for a browser, a missing page element, a script, a weakened CSP, a marker on the wrong origin", async (t) => {
+  const missing = await smoke(await production(t, { landing: "missing" }));
+  assert.strictEqual(missing.code, 1);
+  assert.match(missing.out, /FAIL mcp-get-landing: GET \/mcp \(Accept: text\/html\) 401 .*expected 200/);
+  assert.match(missing.out, /FAIL mcp-get-landing-root: /);
+  assert.strictEqual(missing.status["mcp-get-401"], "pass", "the 401 checks do not depend on the landing");
+  assert.strictEqual(missing.status["mcp-post-401-root"], "pass");
+
+  const wrongUrl = await smoke(await production(t, { landing: "wrongurl" }));
+  assert.match(wrongUrl.out, /FAIL mcp-get-landing: .*the page lacks the connector URL https:\/\/mcp\.blowhorn\.ai/);
+
+  const script = await smoke(await production(t, { landing: "script" }));
+  assert.match(script.out, /FAIL mcp-get-landing-root: .*the page has a script/);
+
+  const csp = await smoke(await production(t, { landing: "nocsp" }));
+  assert.match(csp.out, /FAIL mcp-get-landing: .*Content-Security-Policy is "default-src \*"/);
+
+  const unmarked = await smoke(await stagingCloud(t, { landing: "unmarked" }), { SMOKE_HOSTED_BASE: STAGING_ORIGIN });
+  assert.match(unmarked.out, /FAIL mcp-get-landing: .*the staging page is not marked staging/);
 });
 
 test("the root checks fail on their own: the /mcp document at the root, a root challenge naming the /mcp metadata, an open root", async (t) => {
@@ -676,7 +710,7 @@ test("CLI: --base points every check at that origin, follows the issuer its meta
   const ok = await promisify(execFile)(process.execPath, [SCRIPT, "--base", origin], { env });
   assert.match(ok.stdout, new RegExp(`PASS as-metadata: GET ${origin}/\\.well-known/oauth-authorization-server/auth 200`));
   assert.match(ok.stdout, new RegExp(`PASS prm-root: GET /\\.well-known/oauth-protected-resource 200 resource=${origin} `));
-  assert.match(ok.stdout, /^OK: 11 pass, 0 fail, 5 skip$/m);
+  assert.match(ok.stdout, /^OK: 13 pass, 0 fail, 5 skip$/m);
 
   mock.state.urls.prm = "https://elsewhere.example/prm";
   await assert.rejects(promisify(execFile)(process.execPath, [SCRIPT, "--base", origin], { env }), (err) => {
@@ -864,6 +898,8 @@ test("staging Cloud: BLOWHORN_MCP_TEST_PASSWORD_STAGING signs in at staging-clou
   assert.match(out, /PASS user-token-root: resource https:\/\/mcp-staging\.blowhorn\.ai: POST https:\/\/staging-cloud\.layer5\.io\/oauth2\/token 200/);
   assert.match(out, /PASS user-token-root-tools-list: tools\/list on \/ 200 .*\(Cloud staging /);
   assert.match(out, /PASS prm-root: GET \/\.well-known\/oauth-protected-resource 200 resource=https:\/\/mcp-staging\.blowhorn\.ai /);
+  assert.match(out, /PASS mcp-get-landing: GET \/mcp \(Accept: text\/html\) 200 text\/html; charset=utf-8 marked staging\n/);
+  assert.match(out, /PASS mcp-get-landing-root: GET \/ \(Accept: text\/html\) 200 text\/html; charset=utf-8 marked staging\n/);
   assert.match(out, /PASS mcp-post-401-root: POST \/ initialize 401 WWW-Authenticate: Bearer resource_metadata="https:\/\/mcp-staging\.blowhorn\.ai\/\.well-known\/oauth-protected-resource"\n/);
   assert.match(out, /PASS invalid-target: authorization server refused https:\/\/cloud\.blowhorn\.ai\/mcp with invalid_target/);
   assert.match(out, /PASS wrong-audience: POST \/mcp initialize 401 WWW-Authenticate: Bearer error="invalid_token"/);

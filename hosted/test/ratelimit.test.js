@@ -253,6 +253,9 @@ test("over the address limit is 429 before authentication: no caller check, no C
     rpc("initialize", INIT, { "CF-Connecting-IP": IP }),
     rpc("initialize", INIT, { Authorization: "Bearer", "CF-Connecting-IP": IP }),
     new Request(MCP, { method: "GET", headers: { "CF-Connecting-IP": IP } }),
+    // A browser navigation (the landing page) spends the address limit too.
+    new Request(MCP, { method: "GET", headers: { Accept: "text/html", "CF-Connecting-IP": IP } }),
+    new Request(ROOT, { method: "HEAD", headers: { Accept: "text/html", "CF-Connecting-IP": IP } }),
   ];
   for (const request of cases) {
     const res = await worker.fetch(request, env, {});

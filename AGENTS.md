@@ -35,7 +35,10 @@ Notes for coding agents working in this repo.
   RFC 9728 document and its own 401 `resource_metadata`. The Worker carries
   MCP requests to Cloud's `/mcp` and the answers back.
   An unauthenticated GET on `/` or `/mcp` (no usable Bearer token) is answered here
-  with the 401 challenge and is not forwarded. Cloud owns token validation
+  and is not forwarded: a browser navigation (GET or HEAD, no Authorization header,
+  `Accept: text/html` or `Sec-Fetch-Mode: navigate`, and no JSON or event-stream
+  Accept) gets the public HTML landing page (`hosted/src/landing.js`, declared by
+  `landing` on the routes in `ROUTES`); everything else gets the 401 challenge. Cloud owns token validation
   (it accepts both resources as audiences), the authorization server, the
   tokens and the tools.
   Never make the Worker an MCP server, an authorization server, a token
