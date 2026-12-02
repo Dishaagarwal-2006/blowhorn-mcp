@@ -50,7 +50,7 @@ authorize and no token endpoint.
 | Path | Methods | Goes to |
 |------|---------|---------|
 | `/healthz` | GET, HEAD | Answered here, no Cloud call: `{ ok, name, version }` |
-| `/` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The public MCP URL. `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource`). A GET with no usable Bearer token is answered here and is not forwarded: the HTML [landing page](#browser-landing-page) for a browser navigation, else the 401 challenge. GET and HEAD on a browser navigation get the landing |
+| `/` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The public MCP URL. `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource`). A GET with no usable Bearer token is answered here and is not forwarded: the HTML [landing page](#browser-landing-page) for a browser navigation, else the 401 challenge. |
 | `/mcp` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The alias, handled exactly as `/`: `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource/mcp`). A GET with no usable Bearer token is answered here and is not forwarded: the landing page for a browser navigation, else the 401 challenge |
 | `/.well-known/oauth-protected-resource` | GET, HEAD (OPTIONS answered here) | Answered here (RFC 9728): the root resource, `resource` `https://mcp.blowhorn.ai` |
 | `/.well-known/oauth-protected-resource/mcp` | GET, HEAD (OPTIONS answered here) | Answered here (RFC 9728): the alias, `resource` `https://mcp.blowhorn.ai/mcp` |
