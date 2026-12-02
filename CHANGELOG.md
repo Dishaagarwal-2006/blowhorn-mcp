@@ -5,6 +5,8 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+## 1.4.1
+
 - Hosted server: opening https://mcp.blowhorn.ai (or `/mcp`) in a browser now
   shows a small landing page with the connector URL to copy and links to the
   setup guide, instead of a raw `401` body. Only browser navigations (GET or
