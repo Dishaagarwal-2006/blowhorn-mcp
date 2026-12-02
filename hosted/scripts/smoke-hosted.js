@@ -384,6 +384,15 @@ export async function checkUnauthenticated(ctx) {
   }
 }
 
+/**
+ * HTML with Cloudflare Insights beacons the blowhorn.ai zone may inject
+ * before </body> removed. Those tags have src on static.cloudflareinsights.com
+ * /beacon.min.js only. Anything else, including an inline script, stays.
+ */
+export function htmlWithoutCloudflareInsights(html) {
+  return String(html).replace(/<script\b[^>]*\bsrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js\/[^"]+"[^>]*>\s*<\/script>/gi, "");
+}
+
 /** The Accept header a browser sends on a top-level navigation. */
 const BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
@@ -392,8 +401,10 @@ const BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/
  * landing page (`mcp-get-landing` on /mcp, `mcp-get-landing-root` on "/"),
  * with the headers and copy of src/landing.js. It names this origin's own
  * connector URL, and is marked staging exactly when the base is a staging
- * deployment's public origin (schemas/deployments.json). The 401 checks
- * above keep proving that a non-browser GET and every POST is still refused.
+ * deployment's public origin (schemas/deployments.json). A Cloudflare
+ * Insights beacon the zone may append to HTML is ignored; any other script
+ * fails. The 401 checks above keep proving that a non-browser GET and every
+ * POST is still refused.
  */
 export async function checkLanding(ctx) {
   const { base, fetch, report } = ctx;
@@ -417,7 +428,10 @@ export async function checkLanding(ctx) {
       ["the GitHub link", `href="${REPO_URL}"`],
     ];
     for (const [what, snippet] of wants) if (!text.includes(snippet)) problems.push(`the page lacks ${what}`);
-    if (/<script/i.test(text)) problems.push("the page has a script");
+    // The blowhorn.ai zone may append a Cloudflare Insights beacon to HTML.
+    // The page's CSP has no script-src, so browsers do not run it. Any other
+    // script still fails.
+    if (/<script/i.test(htmlWithoutCloudflareInsights(text))) problems.push("the page has a script");
     const marked = text.includes('class="env-note"');
     if (staging && !marked) problems.push("the staging page is not marked staging");
     if (!staging && marked) problems.push("a non-staging page is marked staging");

@@ -216,9 +216,11 @@ async function mockOrigin(t, options = {}) {
       const origin = state.urls.rootResource;
       const name = origin === STAGING_ORIGIN ? "staging" : "production";
       if (options.landing === "missing") return json(401, { error: "unauthorized" }, { "WWW-Authenticate": `Bearer resource_metadata="${state.urls.prmRoot}"` });
-      const page = options.landing === "script" ? landingPage({ name, publicOrigin: origin }).replace("</body>", "<script>1</script></body>") : landingPage({ name: options.landing === "unmarked" ? "production" : name, publicOrigin: options.landing === "wrongurl" ? "https://other.test" : origin });
+      const body = options.landing === "script"
+        ? landingPage({ name, publicOrigin: origin }).replace("</body>", "<script>1</script></body>")
+        : landingPage({ name: options.landing === "unmarked" ? "production" : name, publicOrigin: options.landing === "wrongurl" ? "https://other.test" : origin }).replace("</body>", `<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v-test" integrity="sha512-test" data-cf-beacon='{"version":"2024.11.0","token":"test"}' crossorigin="anonymous"></script></body>`);
       res.writeHead(200, { ...LANDING_HEADERS, ...(options.landing === "nocsp" ? { "Content-Security-Policy": "default-src *" } : {}) });
-      return res.end(page);
+      return res.end(body);
     }
     switch (`${req.method} ${url.pathname}`) {
       case `GET ${issuerPath}/oauth2/auth`: {

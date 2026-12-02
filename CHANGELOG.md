@@ -5,6 +5,11 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Hosted smoke: `mcp-get-landing` and `mcp-get-landing-root` ignore a
+  Cloudflare Insights beacon the blowhorn.ai zone may append to the HTML.
+  The Worker's page still has no script, and the CSP still does not allow
+  one to run. Any other script still fails the check.
+
 ## 1.4.1
 
 - Hosted server: opening https://mcp.blowhorn.ai (or `/mcp`) in a browser now
