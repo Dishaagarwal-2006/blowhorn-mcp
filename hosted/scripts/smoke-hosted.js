@@ -14,7 +14,8 @@
  * /mcp alias, each with its own resource (held to
  * schemas/protected-resource.schema.json), the issuer's authorization server
  * metadata, /healthz, the unauthenticated 401 challenge on GET and POST to
- * "/" and "/mcp", each naming the metadata for its own path, dynamic client
+ * "/" and "/mcp", each naming the metadata for its own path, the browser
+ * landing page on both paths (and, on staging, its staging marker), dynamic client
  * registration, and, only when a token or the test account is in the
  * environment, the signed-in MCP path through the official SDK client,
  * including the getConnections statusSummary contract (blowhorn-mcp#70,
@@ -44,6 +45,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { OAuthClientInformationFullSchema, OAuthMetadataSchema } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { DEFAULT_BASE, DEPLOYMENTS, VERSION, publicResource } from "../src/proxy.js";
+import { DOCS_URL, LANDING_HEADERS, LOGO_SVG, REPO_URL, SITE_URL } from "../src/landing.js";
 import { AUTHORIZATION_SERVER, PUBLIC_ORIGIN, metadataPath, protectedResourceMetadata } from "../src/metadata.js";
 import { defaultUrl } from "./check-cloud-version.js";
 import { checkConnectionsPage, judgeFilteredPage } from "./connections-summary.js";
@@ -377,6 +379,49 @@ export async function checkUnauthenticated(ctx) {
     if (!/^Bearer\b/i.test(challenge)) problems.push("WWW-Authenticate is not a Bearer-scheme challenge");
     if (!challenge.includes(wantMetadata)) problems.push(`WWW-Authenticate lacks ${wantMetadata}`);
     const detail = `${label} ${res.status} WWW-Authenticate: ${challenge || "(none)"}`;
+    if (problems.length) report.fail(name, `${detail} (${problems.join("; ")})`);
+    else report.pass(name, detail);
+  }
+}
+
+/** The Accept header a browser sends on a top-level navigation. */
+const BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+/**
+ * GET with a browser Accept and no Authorization on each MCP URL: the HTML
+ * landing page (`mcp-get-landing` on /mcp, `mcp-get-landing-root` on "/"),
+ * with the headers and copy of src/landing.js. It names this origin's own
+ * connector URL, and is marked staging exactly when the base is a staging
+ * deployment's public origin (schemas/deployments.json). The 401 checks
+ * above keep proving that a non-browser GET and every POST is still refused.
+ */
+export async function checkLanding(ctx) {
+  const { base, fetch, report } = ctx;
+  const staging = DEPLOYMENTS.some((d) => d.name === "staging" && d.publicOrigin === base);
+  for (const { path: mcpPath, suffix } of MCP_TARGETS) {
+    const name = `mcp-get-landing${suffix}`;
+    const res = await fetch(mcpUrl(base, mcpPath), { headers: { Accept: BROWSER_ACCEPT } });
+    const text = await res.text();
+    const problems = [];
+    if (res.status !== 200) problems.push("expected 200");
+    for (const header of ["Content-Type", "Content-Security-Policy", "Vary"]) {
+      if (res.headers.get(header) !== LANDING_HEADERS[header]) problems.push(`${header} is ${JSON.stringify(res.headers.get(header))}, not ${JSON.stringify(LANDING_HEADERS[header])}`);
+    }
+    if (!/^public, max-age=\d{1,3}$/.test(res.headers.get("Cache-Control") ?? "")) problems.push("Cache-Control is not a short public max-age");
+    if (res.headers.get("WWW-Authenticate")) problems.push("a WWW-Authenticate challenge came with the page");
+    const wants = [
+      ["the Blowhorn logo", LOGO_SVG],
+      [`the connector URL ${base}`, `<pre><code>${base}</code></pre>`],
+      ["the docs link", `href="${DOCS_URL}"`],
+      ["the Blowhorn site link", `href="${SITE_URL}"`],
+      ["the GitHub link", `href="${REPO_URL}"`],
+    ];
+    for (const [what, snippet] of wants) if (!text.includes(snippet)) problems.push(`the page lacks ${what}`);
+    if (/<script/i.test(text)) problems.push("the page has a script");
+    const marked = text.includes('class="env-note"');
+    if (staging && !marked) problems.push("the staging page is not marked staging");
+    if (!staging && marked) problems.push("a non-staging page is marked staging");
+    const detail = `GET ${mcpPath} (Accept: text/html) ${res.status} ${res.headers.get("Content-Type") ?? "(no content type)"}${staging ? " marked staging" : ""}`;
     if (problems.length) report.fail(name, `${detail} (${problems.join("; ")})`);
     else report.pass(name, detail);
   }
@@ -1482,6 +1527,7 @@ export async function run({ base: rawBase, env = process.env, fetch: fetchImpl =
   const as = await step("as-metadata", () => checkAuthorizationServer(ctx, issuer));
   await step("healthz", () => checkHealth(ctx));
   await step("mcp-401", () => checkUnauthenticated(ctx));
+  await step("mcp-landing", () => checkLanding(ctx));
   const registered = await step("dcr", () => checkRegistration(ctx, as?.registration_endpoint));
   ctx.cloud = cloudEnvironment(base, as?.authorization_endpoint ? new URL(as.authorization_endpoint).origin : undefined);
 

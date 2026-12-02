@@ -50,8 +50,8 @@ authorize and no token endpoint.
 | Path | Methods | Goes to |
 |------|---------|---------|
 | `/healthz` | GET, HEAD | Answered here, no Cloud call: `{ ok, name, version }` |
-| `/` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The public MCP URL. `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource`). A GET with no usable Bearer token is answered here with the 401 challenge and is not forwarded |
-| `/mcp` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The alias, handled exactly as `/`: `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource/mcp`). A GET with no usable Bearer token is answered here with the 401 challenge and is not forwarded |
+| `/` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The public MCP URL. `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource`). A GET with no usable Bearer token is answered here and is not forwarded: the HTML [landing page](#browser-landing-page) for a browser navigation, else the 401 challenge. |
+| `/mcp` | POST, GET, DELETE (OPTIONS answered here for allowed origins) | The alias, handled exactly as `/`: `https://cloud.blowhorn.ai/mcp` (Bearer forwarded; `WWW-Authenticate` rewritten to name `/.well-known/oauth-protected-resource/mcp`). A GET with no usable Bearer token is answered here and is not forwarded: the landing page for a browser navigation, else the 401 challenge |
 | `/.well-known/oauth-protected-resource` | GET, HEAD (OPTIONS answered here) | Answered here (RFC 9728): the root resource, `resource` `https://mcp.blowhorn.ai` |
 | `/.well-known/oauth-protected-resource/mcp` | GET, HEAD (OPTIONS answered here) | Answered here (RFC 9728): the alias, `resource` `https://mcp.blowhorn.ai/mcp` |
 | `/.well-known/openai-apps-challenge` | GET, HEAD | Answered here from the `OPENAI_APPS_CHALLENGE` secret, or `404` when that secret is unset. See [OpenAI apps domain verification](#openai-apps-domain-verification) |
@@ -93,12 +93,15 @@ What crosses the Worker, both ways, is filtered by an allowlist:
   serve.
 - **Redirects** from Cloud are never followed and never passed on: the Worker
   answers `502` (`blowhorn-mcp-1013`).
-- **Unauthenticated GET.** A `GET /` or `GET /mcp` with no usable Bearer token is answered
-  here with `401` and the public `WWW-Authenticate` Bearer challenge
+- **Unauthenticated GET.** A `GET /` or `GET /mcp` with no usable Bearer token is not
+  forwarded; Cloud is not called. A browser navigation with no `Authorization`
+  header gets the [landing page](#browser-landing-page). Every other such GET (an
+  MCP or JSON client, curl, any `Authorization` header however malformed) is
+  answered here with `401` and the public `WWW-Authenticate` Bearer challenge
   (`resource_metadata` for this origin's document for that path; see
-  [Cloud contract](#cloud-contract)), and Cloud is not called. A browser `Accept: text/html` therefore does not
-  become a `502` (`blowhorn-mcp-1013`). A GET that carries a usable Bearer
-  token, and every POST and DELETE, are still forwarded.
+  [Cloud contract](#cloud-contract)). A browser `Accept: text/html` therefore
+  does not become a `502` (`blowhorn-mcp-1013`). A GET that carries a usable
+  Bearer token, and every POST and DELETE, are still forwarded.
 - **Bodies.** An answer is streamed to the client as it arrives, never
   buffered, and the 20 s timeout covers only the status and headers, so a
   long-lived event stream is not cut. A request body is read once, bounded at
@@ -166,7 +169,7 @@ event for each call. Those now belong to Cloud, so:
   [retired](#error-codes) and never reported again.
 - A missing or bad token is a `401` with `WWW-Authenticate`, not the
   Worker's old `Bearer realm="blowhorn-mcp"`. An unauthenticated `GET` is
-  answered here; a missing or bad token on any other method is still Cloud's
+  answered here (the landing page for a browser navigation, else the `401`); a missing or bad token on any other method is still Cloud's
   `401`, with `resource_metadata` rewritten to this origin. An RFC 6750 client
   treats the extra `resource_metadata` parameter as part of an ordinary Bearer
   challenge.
@@ -215,6 +218,39 @@ event for each call. Those now belong to Cloud, so:
   answered here.
 - The Worker still refuses a batch or a non-JSON body that carries a Bearer
   token, bounds the request at 1 MB and keeps both rate limits.
+
+## Browser landing page
+
+A person who opens https://mcp.blowhorn.ai (or `/mcp`) in a browser tab gets a
+small HTML page instead of a raw `401`: what this address is, the connector URL
+to copy, and links to the docs, https://blowhorn.ai and the GitHub repository.
+It is public, like the metadata documents.
+
+- **Who gets it.** `GET` or `HEAD` on `/` or `/mcp` (the `landing` entry of
+  those routes in `ROUTES`, `src/proxy.js`), with no `Authorization` header at
+  all, from a browser navigation: `Accept` includes `text/html` or
+  `Sec-Fetch-Mode` is `navigate`. If `Accept` also includes `application/json`
+  or `text/event-stream` it is an MCP or JSON client and keeps the `401`.
+  curl with no `Accept`, or `Accept: */*`, keeps the `401`. An `Authorization`
+  header of any kind, `POST`, `DELETE` and `OPTIONS` are unchanged. A `HEAD`
+  that is not a browser navigation is still `405` (`HEAD` is not carried to
+  Cloud).
+- **Before the Origin check.** A top-level navigation has no `Origin`, and the
+  page is public, so it is answered ahead of the allowlist. It spends the
+  per-address rate limit like any other unauthenticated read; a refusal is the
+  usual `429`.
+- **Headers.** `Content-Type: text/html; charset=utf-8`; a strict
+  `Content-Security-Policy` (`default-src 'none'; style-src 'unsafe-inline';
+  img-src 'self' data:; base-uri 'none'; form-action 'none';
+  frame-ancestors 'none'`, so no script and nothing from the network);
+  `Cache-Control: public, max-age=60`; `Vary: Accept`;
+  `X-Content-Type-Options: nosniff`. `HEAD` returns the same headers and no body.
+- **Per deployment.** The connector URL is the deployment's `PUBLIC_ORIGIN`, so
+  staging shows `https://mcp-staging.blowhorn.ai`. The staging page is marked
+  as staging; production is not.
+- **No script, no form, no external resource.** The logo is
+  `assets/blowhorn-logo.svg` inlined; the copy block is selectable with one
+  click.
 
 ## Cloud contract
 
@@ -344,9 +380,9 @@ switching path resets neither. It
 is the only bound on a client that rotates through made-up tokens, since
 each new token gets its own caller bucket. So one address can still send as
 many requests a minute as the address limit allows (the table above) that
-reach Cloud and are refused there with `401`. An unauthenticated `GET` is
-answered here and does not reach Cloud; it still counts toward the address
-limit. The address limit caps that
+reach Cloud and are refused there with `401`. An unauthenticated `GET` (the
+landing page included) is answered here and does not reach Cloud; it still
+counts toward the address limit. The address limit caps that
 flood, it does not cut it off before any work. It is
 shared by everyone behind one egress address, so clients behind one NAT,
 VPN or CI runner pool count together, and a hosted MCP client that calls
@@ -538,7 +574,8 @@ which resolves `cloudflare:workers` to the DurableObject stub in
 | `test/check-cloud-version.test.js` | Version shapes: `production-vX.Y.Z` and `X.Y.Z`; `staging-N`, `N` and `staging-latest` (newer than every numbered staging build, never accepted as a minimum); anything else is unreadable and fails closed |
 | `test/require-node.test.js` | The deploy's Node check |
 | `test/connections-summary.test.js` | The `getConnections` page contract run against fixture pages: an unfiltered and a filtered summary sum to `totalCount`, the empty match (the blowhorn-mcp#70 shape, `totalCount` 0 with a positive summary) is rejected and zeros or no summary accepted, a partial page still sums to `totalCount`, status and type filters follow the same rule |
-| `test/smoke-hosted.test.js` | The logic of `scripts/smoke-hosted.js` against a local mock server: both metadata documents' schema and `resource`, the 401 challenge on `/` and `/mcp`, the root sign-in and its catalog checks, registration `201`, skip and exit 0 without tokens, exit 1 on a failed check, the test account's PKCE sign-in (skip without it, skip at `/verification` or a page that needs a browser, the code exchanged and the SDK checks run), the exact tool list at each floor, the write-scope refusals, the media quota, the `getConnections` summary checks (a correct page passes, the blowhorn-mcp#70 shape is a named skip, an unfiltered mismatch fails), the no-Drive create and the optional upload, no secret in the output |
+| `test/landing.test.js` | What counts as a browser navigation, that the inlined logo is `assets/blowhorn-logo.svg`, and the page's escaping |
+| `test/smoke-hosted.test.js` | The logic of `scripts/smoke-hosted.js` against a local mock server: both metadata documents' schema and `resource`, the 401 challenge and the browser landing page on `/` and `/mcp`, the root sign-in and its catalog checks, registration `201`, skip and exit 0 without tokens, exit 1 on a failed check, the test account's PKCE sign-in (skip without it, skip at `/verification` or a page that needs a browser, the code exchanged and the SDK checks run), the exact tool list at each floor, the write-scope refusals, the media quota, the `getConnections` summary checks (a correct page passes, the blowhorn-mcp#70 shape is a named skip, an unfiltered mismatch fails), the no-Drive create and the optional upload, no secret in the output |
 | `scripts/smoke-hosted.js` | **Opt-in live smoke against the deployed origin**, not a fake-upstream contract test and not run by `make hosted-check` or CI. See [Post-release smoke](#post-release-smoke) |
 
 **`test/oauth-contract.test.js` is a fake-upstream contract test.** Its Cloud is
@@ -558,6 +595,7 @@ with a real client, must pass before a change to this contract ships.
 | `src/index.js` | The Worker: routes, Origin policy, rate limits, the one-message rule |
 | `src/proxy.js` | Route table (`/` and `/mcp`, each with its resource), the deployments and their resources, header allowlists, bounded body read, the fetch to Cloud, failure answers |
 | `src/metadata.js` | The RFC 9728 document for each MCP path, and the `WWW-Authenticate` rewrite naming the path's document |
+| `src/landing.js` | The browser landing page: what is a navigation, the page, its headers |
 | `src/auth.js` | Bearer token parsing, to key the caller limit |
 | `src/errors.js` | Each reported outcome's code, and the retired codes |
 | `src/ratelimit.js` | The RateLimiter Durable Object, its keys and the 429 |
@@ -700,6 +738,7 @@ any failure:
 | `healthz` | `200` |
 | `mcp-get-401`, `mcp-post-401` | `GET /mcp` and `POST /mcp` `initialize` with no token: `401` and a Bearer challenge with `resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"` |
 | `mcp-get-401-root`, `mcp-post-401-root` | `GET /` and `POST /` `initialize` with no token: `401` and a Bearer challenge with `resource_metadata="<base>/.well-known/oauth-protected-resource"` |
+| `mcp-get-landing`, `mcp-get-landing-root` | `GET /mcp` and `GET /` with a browser `Accept` (`text/html`) and no `Authorization`: `200` HTML with the landing page headers, the logo, `<base>` as the connector URL, the docs, site and GitHub links, and no script; the page is marked staging exactly when `<base>` is the staging origin |
 | `dcr`, `dcr-cleanup` | Registration of a public native client with a loopback redirect: `201`, a `client_id`, `token_endpoint_auth_method` `none` and no `client_secret`; then an RFC 7592 delete if the answer offers one |
 | `mcp-token-*` | With a token: the official SDK client's `initialize` negotiates `2025-11-25`, `tools/list` is exactly the set `schemas/hosted-mcp-tools.json` names for the live Cloud version (read from Cloud's `/api/system/version`, never assumed; no "at least" and no ignored extras), and one read `tools/call` succeeds. The file holds two floors on top of the pre-U6 set, and a live version gets the highest it meets. **U6 floor** (production Cloud 1.0.397, staging 6560): the six reads, `getPlatformSessions`, `insertContentItem` and `updateContentItem`, nine tools with no optional ones. **Media floor** (production 1.0.405, staging 6568): those nine plus `getMediaAssetQuota`, `listMediaAssets`, `getMediaAsset`, `createMediaAsset` and `completeMediaAsset`, fourteen with no optional ones. Cloud 1.0.397 to 1.0.404 and staging 6560 to 6567 are the nine: the media tools are extras there and fail. Below the U6 floor: the six reads with `getPlatformSessions` optional. Staging reports `staging-latest` while it tracks its moving head; that is newer than every numbered build, so it must list the fourteen. A missing or extra tool fails, and so does a Cloud version that cannot be fetched or parsed. `getUser` and `getFeaturesByOrganization` are in the contract (meshery/schemas `docs/mcp-operation-contract.md`) but not served, so no floor requires them. `getPlatformSessions` and the write tools must take `organizationId` |
 | `*-media-quota` | At the media floor, `getMediaAssetQuota` answers `200` with `driveConnections` as an array (empty, never null, when the caller has no Drive connection). The count is printed, never the connections. An empty array is the no-Drive signal that the next two checks read |

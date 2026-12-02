@@ -5,6 +5,15 @@ launcher's, which every listing file follows.
 
 ## Unreleased
 
+- Hosted server: opening https://mcp.blowhorn.ai (or `/mcp`) in a browser now
+  shows a small landing page with the connector URL to copy and links to the
+  setup guide, instead of a raw `401` body. Only browser navigations (GET or
+  HEAD, no `Authorization` header, `Accept: text/html` or
+  `Sec-Fetch-Mode: navigate`) get it; MCP and JSON clients, curl, every
+  request with an `Authorization` header, POST, DELETE and OPTIONS behave
+  exactly as before. Staging shows the same page marked staging. The live
+  smoke gains `mcp-get-landing` and `mcp-get-landing-root`.
+
 ## 1.4.0
 
 - Docs, listings and skill: content items written through the hosted server
