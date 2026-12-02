@@ -1,29 +1,37 @@
 ---
-name: 🛠 Continuous Integration / DevOps
-about: Improve or update workflows or other automation
-title: '[CI]'
-labels: 
-- area/ci
-- help wanted
-- good first issue
-- github_actions
+name: "🛠 Continuous Integration / DevOps"
+about: Improve or update workflows or other automation.
+title: "[CI]"
+labels:
+  - area/ci
+  - help wanted
+  - good first issue
+  - github_actions
 assignees: ''
+
 ---
+
 ### Current Behavior
-<!-- A brief description of what the problem is. (e.g. I need to be able to...) -->
+
+<!-- Describe the current problem with the workflow or automation. -->
 
 ### Desired Behavior
-<!-- A brief description of what you expected to happen. -->
+
+<!-- Describe what you expect the workflow or automation to do. -->
 
 ### Implementation
-<!-- Specifics on the approach to fulfilling the feature request. -->
+
+<!-- Describe your proposed approach to improving the workflow or automation. -->
 
 ### Acceptance Tests
-<!-- Stipulations of functional behavior or non-functional items that must be in-place in order for the issue to be closed. -->
+
+<!-- List the functional or non-functional requirements that must be met before this issue can be closed. -->
 
 ---
+
 #### Contributor Guides and Resources
+
 - 📚 [Blowhorn Documentation](https://blowhorn.ai/docs)
 - 📡 [MCP Server Reference](https://blowhorn.ai/docs/reference/mcp-server/)
 - 🛠 [Local Checks](https://github.com/blowhorn-ai/blowhorn-mcp#readme) (`make check`)
-- 🙋🏾🙋🏼 Questions: [Layer5 Community Slack](http://slack.layer5.io)
+- 🙋 Questions: [Layer5 Community Slack](http://slack.layer5.io)

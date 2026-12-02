@@ -1,29 +1,37 @@
 ---
-name: 💡 Feature Request
-about: Suggest an enhancement to Blowhorn.
-title: ''
-labels: 
-- 'enhancement'
-- 'help wanted'
+name: "💡 Feature Request"
+about: Suggest an enhancement to Blowhorn MCP.
+title: ""
+labels:
+  - enhancement
+  - help wanted
 assignees: ''
 ---
+
 ### Current Behavior
-<!-- A brief description of the problem. (e.g. I need to be able to...) -->
+
+<!-- Describe the problem or limitation you are experiencing. -->
 
 ### Desired Behavior
-<!-- A brief description of the enhancement. -->
+
+<!-- Describe the enhancement or functionality you would like to see. -->
 
 ### Implementation
-<!-- [Optional] Specifics on the approach to fulfilling the feature request. -->
+
+<!-- [Optional] Describe your proposed approach to implementing this enhancement. -->
 
 ### Acceptance Tests
-<!-- [Optional] Stipulations of functional behavior or non-functional items that must be in-place in order for the issue to be closed. -->
+
+<!-- [Optional] List the functional or non-functional requirements that must be met before this issue can be closed. -->
 
 ### Mockups
-<!-- [Optional] Any visual diagrams of the desired user interface. -->
+
+<!-- [Optional] Add diagrams, screenshots, or other visual references. -->
 
 ---
+
 #### Contributor Guides and Resources
+
 - 📚 [Blowhorn Documentation](https://blowhorn.ai/docs)
 - 📡 [MCP Server Reference](https://blowhorn.ai/docs/reference/mcp-server/)
-- 🙋🏾🙋🏼 Questions: [Layer5 Community Slack](http://slack.layer5.io)
+- 🙋 Questions: [Layer5 Community Slack](http://slack.layer5.io)

@@ -1,0 +1,115 @@
+name: "🐛 General Bug Report"
+description: "Report a bug to help improve Blowhorn MCP."
+labels:
+  - bug
+  - help wanted
+assignees: []
+
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which component is affected?
+      options:
+        - MCP Server
+        - Claude Code Plugin
+        - Cursor Plugin
+        - Hosted Server
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: mcp_version
+    attributes:
+      label: Blowhorn MCP Version / Release
+      description: Provide the MCP version or commit hash.
+      placeholder: "e.g. v1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mcp_client
+    attributes:
+      label: MCP Client
+      description: Which MCP client are you using?
+      options:
+        - Claude Code
+        - Claude Desktop
+        - Cursor
+        - GitHub Copilot CLI
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: host_os
+    attributes:
+      label: Host OS
+      description: Which operating system are you using?
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: OS Version
+      description: Specify your operating system version.
+      placeholder: "e.g. Windows 11, macOS 15"
+    validations:
+      required: true
+
+  - type: textarea
+    id: current_behavior
+    attributes:
+      label: Current Behavior
+      description: Describe what is currently happening.
+      placeholder: What happened?
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: Expected Behavior
+      description: Describe what you expected to happen.
+      placeholder: What should have happened?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps_to_reproduce
+    attributes:
+      label: Steps to Reproduce
+      description: Provide clear steps to reproduce the issue.
+      placeholder: |
+        1. Go to...
+        2. Run...
+        3. Observe the error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots_logs
+    attributes:
+      label: Screenshots / Logs
+      description: Add screenshots, logs, or recordings if available.
+    validations:
+      required: false
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        ### Contributor Guides and Resources
+
+        - 📚 [Blowhorn Documentation](https://blowhorn.ai/docs)
+        - 📡 [MCP Server Reference](https://blowhorn.ai/docs/reference/mcp-server/)
+        - 🛠 [Local Checks](https://github.com/blowhorn-ai/blowhorn-mcp#readme) (`make check`)
+        - 🙋 Questions: [Layer5 Community Slack](http://slack.layer5.io)
