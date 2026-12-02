@@ -250,7 +250,9 @@ It is public, like the metadata documents.
   as staging; production is not.
 - **No script, no form, no external resource.** The logo is
   `assets/blowhorn-logo.svg` inlined; the copy block is selectable with one
-  click.
+  click. The Worker HTML has no script. The blowhorn.ai zone may append a
+  Cloudflare Insights beacon to the HTML the browser receives; the page's
+  CSP does not allow it to run, and the live smoke ignores only that beacon.
 
 ## Cloud contract
 
@@ -738,7 +740,7 @@ any failure:
 | `healthz` | `200` |
 | `mcp-get-401`, `mcp-post-401` | `GET /mcp` and `POST /mcp` `initialize` with no token: `401` and a Bearer challenge with `resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"` |
 | `mcp-get-401-root`, `mcp-post-401-root` | `GET /` and `POST /` `initialize` with no token: `401` and a Bearer challenge with `resource_metadata="<base>/.well-known/oauth-protected-resource"` |
-| `mcp-get-landing`, `mcp-get-landing-root` | `GET /mcp` and `GET /` with a browser `Accept` (`text/html`) and no `Authorization`: `200` HTML with the landing page headers, the logo, `<base>` as the connector URL, the docs, site and GitHub links, and no script; the page is marked staging exactly when `<base>` is the staging origin |
+| `mcp-get-landing`, `mcp-get-landing-root` | `GET /mcp` and `GET /` with a browser `Accept` (`text/html`) and no `Authorization`: `200` HTML with the landing page headers, the logo, the deployment origin as the connector URL, the docs, site and GitHub links, and no script of the Worker's own (a Cloudflare Insights beacon the zone may append is ignored); the page is marked staging exactly when the origin is the staging origin |
 | `dcr`, `dcr-cleanup` | Registration of a public native client with a loopback redirect: `201`, a `client_id`, `token_endpoint_auth_method` `none` and no `client_secret`; then an RFC 7592 delete if the answer offers one |
 | `mcp-token-*` | With a token: the official SDK client's `initialize` negotiates `2025-11-25`, `tools/list` is exactly the set `schemas/hosted-mcp-tools.json` names for the live Cloud version (read from Cloud's `/api/system/version`, never assumed; no "at least" and no ignored extras), and one read `tools/call` succeeds. The file holds two floors on top of the pre-U6 set, and a live version gets the highest it meets. **U6 floor** (production Cloud 1.0.397, staging 6560): the six reads, `getPlatformSessions`, `insertContentItem` and `updateContentItem`, nine tools with no optional ones. **Media floor** (production 1.0.405, staging 6568): those nine plus `getMediaAssetQuota`, `listMediaAssets`, `getMediaAsset`, `createMediaAsset` and `completeMediaAsset`, fourteen with no optional ones. Cloud 1.0.397 to 1.0.404 and staging 6560 to 6567 are the nine: the media tools are extras there and fail. Below the U6 floor: the six reads with `getPlatformSessions` optional. Staging reports `staging-latest` while it tracks its moving head; that is newer than every numbered build, so it must list the fourteen. A missing or extra tool fails, and so does a Cloud version that cannot be fetched or parsed. `getUser` and `getFeaturesByOrganization` are in the contract (meshery/schemas `docs/mcp-operation-contract.md`) but not served, so no floor requires them. `getPlatformSessions` and the write tools must take `organizationId` |
 | `*-media-quota` | At the media floor, `getMediaAssetQuota` answers `200` with `driveConnections` as an array (empty, never null, when the caller has no Drive connection). The count is printed, never the connections. An empty array is the no-Drive signal that the next two checks read |
